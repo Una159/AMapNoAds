@@ -1,0 +1,21 @@
+{
+  "libraries" : [
+
+  ],
+  "productName" : "DylixTweak",
+  "frameworks" : [
+    "Foundation",
+    "UIKit",
+    "CydiaSubstrate"
+  ],
+  "includeDirectories" : [
+
+  ],
+  "sources" : [
+    "Tweak.xm"
+  ],
+  "defines" : [
+
+  ],
+  "name" : "AMapNoAds"
+}
