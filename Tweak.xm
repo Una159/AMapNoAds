@@ -319,6 +319,7 @@ static void AMScanWindow(UIWindow *window) {
     [report appendString:@"\n候选类/坐标 (无用户文本)\n"];
     [report appendString:[candidates componentsJoinedByString:@"\n"]];
     AMLastReport = [report copy];
+    AMDiagLog(AMLastReport);
 }
 
 static void AMHideOrbOnAttach(UIView *view) {
