@@ -236,11 +236,11 @@ static void AMSuppressView(UIView *view) {
 static void AMRestoreView(UIView *view) {
     NSDictionary *state = [AMHiddenViews objectForKey:view];
     if (!state) return;
+    [AMHiddenViews removeObjectForKey:view];
     view.userInteractionEnabled = [state[@"interaction"] boolValue];
     view.accessibilityElementsHidden = [state[@"accessibility"] boolValue];
     view.isAccessibilityElement = [state[@"element"] boolValue];
     view.hidden = NO;
-    [AMHiddenViews removeObjectForKey:view];
 }
 
 @interface AMRemovedWidget : NSObject
@@ -426,11 +426,26 @@ static BOOL AMUsableRect(CGRect r, UIWindow *window) {
 
 // 严格的点选规则：限定版本、窗口方向、最近控制器、五级类路径、尺寸和坐标。
 // 不允许对整页、地图容器、列表、底栏、导航控件等大范围视图应用自定义规则。
+// 17.06.0 Mach-O: AJXContainerView -> AJXImageView -> AJXAnimatedImageView -> UIImageView.
+// 容器虽继承 UIImageView，却不等同于纯图片；不能因此排除整个业务组件。
+static BOOL AMDebugIsContainer(UIView *v) {
+    Class container = NSClassFromString(@"AJXContainerView");
+    return container && [v isKindOfClass:container];
+}
 static BOOL AMDebugIsImage(UIView *v) {
     NSString *name = NSStringFromClass(v.class);
-    return ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image != nil) ||
-        [name hasPrefix:@"AJXImage"] || [name hasPrefix:@"AJXGif"];
+    if (AMDebugIsContainer(v) && v.subviews.count) return NO;
+    if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image != nil) return YES;
+    if (v.subviews.count) return NO;
+    if ([name hasPrefix:@"AJXImage"] || [name hasPrefix:@"AJXGif"] || AMDebugIsContainer(v)) {
+        if (v.layer.contents != nil) return YES;
+        // 仅检查资源是否存在，不记录 URL、图像或业务数据。
+        return AMText(AMReadObject(v, @"src")).length > 0 ||
+               AMText(AMReadObject(v, @"bgImgSrc")).length > 0;
+    }
+    return NO;
 }
+
 static BOOL AMDebugSafeTargetMode(UIView *v, UIWindow *window, NSString *scope) {
     if (!v || v == window || !v.superview || v == window.rootViewController.viewIfLoaded ||
         [v isKindOfClass:UIScrollView.class] || [v isKindOfClass:UITabBar.class] ||
@@ -477,6 +492,12 @@ static BOOL AMDebugSafeTargetMode(UIView *v, UIWindow *window, NSString *scope) 
         CGRectGetMidY(r) > window.safeAreaInsets.top;
 }
 static BOOL AMDebugSafeTarget(UIView *v, UIWindow *window) { return AMDebugSafeTargetMode(v, window, nil); }
+static BOOL AMDebugAutoCandidate(UIView *v, UIWindow *window) {
+    if (!AMDebugSafeTarget(v, window)) return NO;
+    if (AMDebugIsContainer(v)) return YES;
+    return ![v isKindOfClass:UILabel.class] && ![v isKindOfClass:UIImageView.class] &&
+        ![NSStringFromClass(v.class) isEqualToString:@"AJXLabel"];
+}
 static NSArray *AMDebugPath(UIView *v, UIWindow *window) {
     NSMutableArray *path = [NSMutableArray array];
     for (UIView *p = v; p && p != window && path.count < 5; p = p.superview)
@@ -511,9 +532,11 @@ static NSArray *AMDebugGeometry(UIView *v, UIWindow *window) {
 }
 // 17.06.0 已确认 AJXContainerView 的两个调试元数据 getter 返回对象。
 // 仅记录源码行与 CSS 类的摘要，不读取可见文字、业务数据或账号。
-static NSString *AMDebugSourceKey(UIView *v) {
-    if (![AMDebugVersion() isEqualToString:@"17.06.0"] ||
-        ![NSStringFromClass(v.class) isEqualToString:@"AJXContainerView"]) return nil;
+static NSString *AMDebugSourceKeyMode(UIView *v, BOOL includeImages) {
+    if (![AMDebugVersion() isEqualToString:@"17.06.0"]) return nil;
+    Class imageClass = NSClassFromString(@"AJXImageView");
+    if (![NSStringFromClass(v.class) isEqualToString:@"AJXContainerView"] &&
+        !(includeImages && imageClass && [v isKindOfClass:imageClass])) return nil;
     id line = AMReadObject(v, @"getElementLine");
     if ([line isKindOfClass:NSNumber.class]) line = [line stringValue];
     if (![line isKindOfClass:NSString.class] || ![line length] || [line length] > 512 ||
@@ -528,8 +551,9 @@ static NSString *AMDebugSourceKey(UIView *v) {
     for (NSUInteger i = 0; i < sizeof(bytes); i++) [result appendFormat:@"%02x", bytes[i]];
     return result;
 }
+static NSString *AMDebugSourceKey(UIView *v) { return AMDebugSourceKeyMode(v, YES); }
 // 组件元数据 + 祖先级别 + 局部结构。避免屏幕 y 改变时丢失；复用单元格额外校验列表索引。
-static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window) {
+static NSDictionary *AMDebugStableIdentityMode(UIView *v, UIWindow *window, BOOL includeImages) {
     NSMutableArray *sources = [NSMutableArray array];
     NSDictionary *cellIdentity = nil;
     NSUInteger depth = 0, ordinalLimit = 5;
@@ -553,7 +577,7 @@ static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window) {
         }
         if ([NSStringFromClass(p.class) containsString:@"Cell"]) return nil;
         if (depth < 5) {
-            NSString *key = AMDebugSourceKey(p);
+            NSString *key = AMDebugSourceKeyMode(p, includeImages);
             if (key) [sources addObject:@[@(depth), key]];
         }
     }
@@ -567,12 +591,16 @@ static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window) {
     }
     NSMutableDictionary *identity = [@{@"sources": sources, @"ordinals": ordinals} mutableCopy];
     if (cellIdentity) identity[@"cell"] = cellIdentity;
+    if (includeImages) identity[@"schema"] = @2;
     return identity;
+}
+static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window) {
+    return AMDebugStableIdentityMode(v, window, YES);
 }
 static BOOL AMDebugStableMatches(UIView *v, UIWindow *window, NSDictionary *rule) {
     NSDictionary *identity = rule[@"stable"];
     if (![identity isKindOfClass:NSDictionary.class] ||
-        ![identity isEqual:AMDebugStableIdentity(v, window)]) return NO;
+        ![identity isEqual:AMDebugStableIdentityMode(v, window, [identity[@"schema"] integerValue] == 2)]) return NO;
     NSArray *geometry = rule[@"geometry"], *now = AMDebugGeometry(v, window);
     // 保留宽高约束，避免同一模板切成另一种大的组件。位置允许变动。
     for (NSUInteger i=2; i<4; i++) {
@@ -1339,7 +1367,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.0\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1609,7 +1637,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.4.0";
+    title.text = @"极简地图 · 0.4.1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -1930,15 +1958,13 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
                 if (AMDebugSafeTargetMode(p, window, scope)) candidate = p;
         } else {
         for (UIView *p = target; p && p != window; p = p.superview) {
-            if (AMDebugSafeTarget(p, window) && ![p isKindOfClass:UILabel.class] &&
-                ![p isKindOfClass:UIImageView.class] && ![NSStringFromClass(p.class) isEqualToString:@"AJXLabel"]) {
+            if (AMDebugAutoCandidate(p, window)) {
                 candidate = p; break;
             }
         }
         // 命中的交互层过大时，从可见绘制层上溯至最近的小组件。
         if (!candidate) for (UIView *p = leaf; p && p != window; p = p.superview) {
-            if (AMDebugSafeTarget(p, window) && ![p isKindOfClass:UILabel.class] &&
-                ![p isKindOfClass:UIImageView.class] && ![NSStringFromClass(p.class) isEqualToString:@"AJXLabel"]) {
+            if (AMDebugAutoCandidate(p, window)) {
                 candidate = p; break;
             }
         }
@@ -2009,7 +2035,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.0 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.1 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -2176,7 +2202,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.4.0] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.4.1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2202,7 +2228,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.4.0] floating entry installed");
+        NSLog(@"[AMapNoAds 0.4.1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2281,6 +2307,10 @@ static void AMStartEntrypoints(void) {
 @end
 @interface AJXContainerView : UIView
 @end
+@interface AJXImageView : UIView
+@end
+@interface AJXAnimatedImageView : UIView
+@end
 @interface WINTabBar : UIView
 @end
 @interface WINTabBarSystemBar : UIView
@@ -2308,6 +2338,30 @@ static void AMStartEntrypoints(void) {
 - (void)setElement:(id)value {
     %orig;
     AMScheduleScan();
+}
+%end
+%end
+%group AM_AJXImageLoaded
+%hook AJXImageView
+- (void)loadSuccess:(BOOL)success loadInfo:(id)info {
+    %orig;
+    if (success && [NSThread isMainThread] && self.window && AMGet(@"master", YES) && AMDebugActiveRules().count)
+        AMScheduleScan();
+    else if (success && ![NSThread isMainThread]) {
+        __weak UIView *weakView = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (weakView.window && AMGet(@"master", YES) && AMDebugActiveRules().count) AMScheduleScan();
+        });
+    }
+}
+%end
+%end
+%group AM_AJXImageAttach
+%hook AJXAnimatedImageView
+- (void)didMoveToWindow {
+    %orig;
+    if ([NSThread isMainThread] && self.window && AMGet(@"master", YES) && AMDebugActiveRules().count)
+        AMScheduleScan();
 }
 %end
 %end
@@ -2575,6 +2629,19 @@ static void AMInstallLiveHooks(void) {
         }
     }
     static BOOL label, labelText, container, tab, systemTab, page, orb, island, widget, touch, rebound;
+    static BOOL imageLoaded, imageAttach;
+    if ([AMDebugVersion() isEqualToString:@"17.06.0"]) {
+        Class image = NSClassFromString(@"AJXImageView");
+        Class animated = NSClassFromString(@"AJXAnimatedImageView");
+        if (!imageLoaded && [image isSubclassOfClass:UIView.class] &&
+            AMExactMethodEncoding(image, @selector(loadSuccess:loadInfo:), "v28@0:8B16@20")) {
+            imageLoaded = YES; %init(AM_AJXImageLoaded);
+        }
+        if (!imageAttach && [animated isSubclassOfClass:UIView.class] &&
+            AMExactMethodEncoding(animated, @selector(didMoveToWindow), "v16@0:8")) {
+            imageAttach = YES; %init(AM_AJXImageAttach);
+        }
+    }
     if (!rebound) { rebound = YES; %init(AM_DebugRebound); }
     if (!label && AMMethodMatches(NSClassFromString(@"AJXLabel"), @selector(setAttributedString:), 'v', 1)) {
         label = YES;
@@ -2619,7 +2686,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.4.0] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.4.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
