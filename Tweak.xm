@@ -97,7 +97,86 @@ static BOOL AMFeatureEnabled(NSString *k) {
 }
 
 // ============ 精确匹配与可逆隐藏（仅主线程） ============
-static NSMapTable<UIView *, NSNumber *> *AMHiddenViews;
+static NSMapTable<UIView *, NSDictionary *> *AMHiddenViews;
+// 保存原始视图属性，仅恢复本插件改过的控件。
+static void AMSuppressView(UIView *view) {
+    if (!view) return;
+    if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
+    if (![AMHiddenViews objectForKey:view]) {
+        if (view.hidden) return;
+        [AMHiddenViews setObject:@{@"interaction": @(view.userInteractionEnabled),
+                                   @"accessibility": @(view.accessibilityElementsHidden),
+                                   @"element": @(view.isAccessibilityElement)} forKey:view];
+    }
+    if (view.userInteractionEnabled) view.userInteractionEnabled = NO;
+    if (!view.accessibilityElementsHidden) view.accessibilityElementsHidden = YES;
+    if (view.isAccessibilityElement) view.isAccessibilityElement = NO;
+    if (!view.hidden) view.hidden = YES;
+}
+
+static void AMRestoreView(UIView *view) {
+    NSDictionary *state = [AMHiddenViews objectForKey:view];
+    if (!state) return;
+    view.userInteractionEnabled = [state[@"interaction"] boolValue];
+    view.accessibilityElementsHidden = [state[@"accessibility"] boolValue];
+    view.isAccessibilityElement = [state[@"element"] boolValue];
+    view.hidden = NO;
+    [AMHiddenViews removeObjectForKey:view];
+}
+
+@interface AMRemovedWidget : NSObject
+@property(nonatomic, weak) UIView *parent;
+@property(nonatomic, strong) UIView *view;
+@property(nonatomic, copy) NSString *feature;
+@property(nonatomic) NSUInteger index;
+@end
+@implementation AMRemovedWidget
+@end
+static NSMutableArray<AMRemovedWidget *> *AMRemovedWidgets;
+
+static void AMRemoveWidget(UIView *view, NSString *feature) {
+    UIView *parent = view.superview;
+    if (!parent) return;
+    if (!AMRemovedWidgets) AMRemovedWidgets = [NSMutableArray array];
+    // 宿主更新同类组件时只保留最后一份；不复活过期组件。
+    for (AMRemovedWidget *old in [AMRemovedWidgets copy]) {
+        if (old.parent == parent && [old.feature isEqualToString:feature]) {
+            if (old.view == view) {
+                AMSuppressView(view);
+                [view removeFromSuperview];
+                return;
+            }
+            AMRestoreView(old.view);
+            [AMRemovedWidgets removeObject:old];
+        }
+    }
+    AMRemovedWidget *record = [AMRemovedWidget new];
+    record.parent = parent;
+    record.view = view;
+    record.feature = feature;
+    record.index = [parent.subviews indexOfObjectIdenticalTo:view];
+    [AMRemovedWidgets addObject:record];
+    AMSuppressView(view);
+    [view removeFromSuperview];
+}
+
+static void AMRestoreRemovedWidgets(void) {
+    for (AMRemovedWidget *record in [AMRemovedWidgets copy]) {
+        UIView *parent = record.parent;
+        if (!parent || (record.view.superview && record.view.superview != parent)) {
+            AMRestoreView(record.view);
+            [AMRemovedWidgets removeObject:record];
+            continue;
+        }
+        if (!AMFeatureEnabled(record.feature)) {
+            AMRestoreView(record.view);
+            if (!record.view.superview)
+                [parent insertSubview:record.view atIndex:MIN(record.index, parent.subviews.count)];
+            [AMRemovedWidgets removeObject:record];
+        }
+    }
+}
+
 static NSString *AMLastReport;
 static BOOL AMScanQueued;
 
@@ -327,6 +406,118 @@ static UIView *AMConfirmedAITab(UIView *bar, UIWindow *window) {
     return middle;
 }
 
+// iOS 液态玻璃底栏同时包含宿主触控项和两套系统绘制按钮。
+// 只有五个系统按钮与已确认中央宿主项一一对齐时才匹配，绝不移除系统 tab 数据。
+static NSArray<UIView *> *AMConfirmedAITabLayers(UIView *bar, UIWindow *window) {
+    UIView *middle = AMConfirmedAITab(bar, window);
+    if (!middle) return @[];
+    NSMutableArray<UIView *> *result = [NSMutableArray arrayWithObject:middle];
+    NSMutableArray<UIView *> *nativeItems = [NSMutableArray array];
+    NSMutableArray<UIView *> *nodes = [NSMutableArray array];
+    for (UIView *child in bar.subviews) {
+        NSString *name = NSStringFromClass(child.class);
+        if ([name isEqualToString:@"WINTabBarItem"]) [nativeItems addObject:child];
+        if ([name isEqualToString:@"WINTabBarSystemBar"]) [nodes addObject:child];
+    }
+    if (nativeItems.count != 5) return result;
+    for (NSUInteger i = 0; i < nodes.count && i < 240; i++) {
+        UIView *parent = nodes[i];
+        NSString *name = NSStringFromClass(parent.class);
+        BOOL selected = [name containsString:@"_UITabBarVisualProvider_Floating"] && [name containsString:@"SelectedContentView"];
+        BOOL ordinary = [name containsString:@"_UITabBarPlatterView"] && [name hasSuffix:@"ContentView"];
+        if (selected || ordinary) {
+            NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+            for (UIView *child in parent.subviews) {
+                if ([NSStringFromClass(child.class) isEqualToString:@"_UITabButton"]) [buttons addObject:child];
+            }
+            if (buttons.count == 5) {
+                UIView *central = nil;
+                NSMutableSet<UIView *> *matched = [NSMutableSet set];
+                for (UIView *button in buttons) {
+                    CGRect r = AMRect(button, window);
+                    UIView *match = nil;
+                    for (UIView *native in nativeItems) {
+                        CGRect n = AMRect(native, window);
+                        if (ABS(CGRectGetMidX(r)-CGRectGetMidX(n)) <= 8 &&
+                            ABS(CGRectGetMidY(r)-CGRectGetMidY(n)) <= 8 &&
+                            ABS(CGRectGetWidth(r)-CGRectGetWidth(n)) <= 12 &&
+                            ABS(CGRectGetHeight(r)-CGRectGetHeight(n)) <= 12) {
+                            match = native; break;
+                        }
+                    }
+                    if (!match || [matched containsObject:match]) break;
+                    [matched addObject:match];
+                    if (match == middle) central = button;
+                }
+                if (matched.count == 5 && central) [result addObject:central];
+            }
+        }
+        [nodes addObjectsFromArray:parent.subviews];
+    }
+    return result;
+}
+
+// 中央空位仍可能由宿主整个 tabBar 的手势识别器接收点击。
+// 在已确认的宿主底栏同级放置透明触摸隔离控件，避免事件进入底栏；不拦截相邻标签。
+@interface AMAIDeadZone : UIControl
+@property(nonatomic, weak) UIView *ownerBar;
+@end
+@implementation AMAIDeadZone
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *bar = self.ownerBar;
+    if (!bar || !bar.window || bar.hidden || bar.alpha < 0.01 || bar.superview != self.superview ||
+        !AMFeatureEnabled(@"aiVoice")) return NO;
+    return [super pointInside:point withEvent:event];
+}
+@end
+static NSMapTable<UIView *, AMAIDeadZone *> *AMAIDeadZones;
+
+static void AMSyncAIDeadZone(UIView *bar, UIView *middle) {
+    AMAIDeadZone *zone = [AMAIDeadZones objectForKey:bar];
+    UIView *parent = bar.superview;
+    if (!AMFeatureEnabled(@"aiVoice") || !middle || bar.hidden || !bar.window ||
+        ![NSStringFromClass(parent.class) isEqualToString:@"WINMultiStyleRootView"]) {
+        [zone removeFromSuperview];
+        [AMAIDeadZones removeObjectForKey:bar];
+        return;
+    }
+    CGRect r = [middle convertRect:middle.bounds toView:parent];
+    CGFloat x = CGRectGetMidX(r), left = CGRectGetMinX(r), right = CGRectGetMaxX(r);
+    for (UIView *item in bar.subviews) {
+        if (item == middle || ![NSStringFromClass(item.class) isEqualToString:@"WINTabBarItem"]) continue;
+        CGFloat other = CGRectGetMidX([item convertRect:item.bounds toView:parent]);
+        if (other < x) left = MAX(left, (other+x)/2);
+        if (other > x) right = MIN(right, (other+x)/2);
+    }
+    r.origin.x = left;
+    r.size.width = right-left;
+    if (CGRectIsEmpty(r)) return;
+    if (!AMAIDeadZones) AMAIDeadZones = [NSMapTable weakToStrongObjectsMapTable];
+    if (!zone) {
+        zone = [[AMAIDeadZone alloc] initWithFrame:r];
+        zone.backgroundColor = UIColor.clearColor;
+        zone.ownerBar = bar;
+        zone.accessibilityElementsHidden = YES;
+        zone.isAccessibilityElement = NO;
+        zone.exclusiveTouch = YES;
+        [AMAIDeadZones setObject:zone forKey:bar];
+    }
+    if (!CGRectEqualToRect(zone.frame, r)) zone.frame = r;
+    if (zone.superview != parent) [parent insertSubview:zone aboveSubview:bar];
+    else {
+        NSArray *siblings = parent.subviews;
+        if ([siblings indexOfObjectIdenticalTo:zone] < [siblings indexOfObjectIdenticalTo:bar])
+            [parent insertSubview:zone aboveSubview:bar];
+    }
+}
+
+static void AMApplyAITabLayers(UIView *bar, UIWindow *window) {
+    NSArray<UIView *> *layers = AMConfirmedAITabLayers(bar, window);
+    if (AMFeatureEnabled(@"aiVoice"))
+        for (UIView *target in layers) AMSuppressView(target);
+    AMSyncAIDeadZone(bar, layers.firstObject);
+}
+
 static UIView *AMTabModelTarget(UIView *view, UIWindow *window, NSSet<NSString *> *terms) {
     if (![NSStringFromClass(view.class) isEqualToString:@"WINTabBar"]) return nil;
     id list = AMReadObject(view, @"tabBarItems");
@@ -435,6 +626,7 @@ static void AMScanWindow(UIWindow *window) {
     UIView *root = window.rootViewController.viewIfLoaded;
     if (!root || !window.isKeyWindow || window.hidden) return;
     if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
+    AMRestoreRemovedWidgets();
     NSArray *keys = @[@"orb", @"aiVoice", @"invite", @"rightTop"];
     NSMutableDictionary<NSString *, NSMutableSet<UIView *> *> *hits = [NSMutableDictionary dictionary];
     for (NSString *key in keys) hits[key] = [NSMutableSet set];
@@ -442,9 +634,14 @@ static void AMScanWindow(UIWindow *window) {
     NSSet *invite = AMKnownInviteText();
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithArray:window.subviews];
-    NSUInteger cursor = 0;
+    NSUInteger cursor = 0, nativeAILayers = 0;
     for (; cursor < pending.count && cursor < 6000; cursor++) {
         UIView *v = pending[cursor];
+        if ([v isKindOfClass:AMAIDeadZone.class]) {
+            AMAIDeadZone *zone = (AMAIDeadZone *)v;
+            if (!zone.ownerBar || !zone.ownerBar.window || zone.ownerBar.superview != zone.superview || !AMFeatureEnabled(@"aiVoice")) [zone removeFromSuperview];
+            continue;
+        }
         // 已由本插件隐藏的视图仍参与匹配，宿主主动隐藏的子树则跳过。
         if ((v.hidden && ![AMHiddenViews objectForKey:v]) || v.alpha < 0.01) continue;
         [pending addObjectsFromArray:v.subviews];
@@ -453,8 +650,11 @@ static void AMScanWindow(UIWindow *window) {
         NSString *name = NSStringFromClass(v.class);
         if ([name isEqualToString:@"AGenUIAMapOrbView"] || [name isEqualToString:@"AGenUIVideoChatStaticIslandView"] || AMConfirmedRankOrb(v, window))
             AMMark(hits, @"orb", v);
-        UIView *modelTarget = AMConfirmedAITab(v, window) ?: AMTabModelTarget(v, window, ai);
-        if (modelTarget) AMMark(hits, @"aiVoice", modelTarget);
+        NSArray<UIView *> *layers = AMConfirmedAITabLayers(v, window);
+        nativeAILayers += layers.count;
+        if ([name isEqualToString:@"WINTabBar"]) AMSyncAIDeadZone(v, layers.firstObject);
+        for (UIView *layer in layers) AMMark(hits, @"aiVoice", layer);
+        if (!layers.count) AMMark(hits, @"aiVoice", AMTabModelTarget(v, window, ai));
         if (AMBottomAI(v, window) && AMMatchesText(v, ai))
             AMMark(hits, @"aiVoice", AMSmallTarget(v, window, @"aiVoice"));
         else if (AMAIComponent(v) && CGRectGetMidY(r) > CGRectGetHeight(window.bounds) * 0.5 && CGRectGetWidth(r) <= CGRectGetWidth(window.bounds) * 0.62 && CGRectGetHeight(r) <= 120)
@@ -475,7 +675,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.4\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.5\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -486,16 +686,33 @@ static void AMScanWindow(UIWindow *window) {
         NSString *hiddenClass = NSStringFromClass(v.class);
         if (AMFeatureEnabled(@"orb") && ([hiddenClass isEqualToString:@"AGenUIAMapOrbView"] || [hiddenClass isEqualToString:@"AGenUIVideoChatStaticIslandView"])) continue;
         if (![desired containsObject:v] && (complete || !AMGet(@"master", YES))) {
-            v.hidden = NO;
-            [AMHiddenViews removeObjectForKey:v];
+            AMRestoreView(v);
         }
     }
     for (UIView *v in desired) {
-        if (!v.hidden) {
-            [AMHiddenViews setObject:@YES forKey:v];
-            v.hidden = YES;
+        // 仅移除 17.06.0 已验证的底层地图组件，不动地图、导航容器或底栏数据。
+        BOOL exactWidget = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"17.06.0"] &&
+            [NSStringFromClass(v.class) isEqualToString:@"WINAJXCombinedWidgetView"] &&
+            [NSStringFromClass(v.superview.class) isEqualToString:@"MapWidgetContainerView"];
+        if (exactWidget && [hits[@"orb"] containsObject:v] && AMFeatureEnabled(@"orb") && AMConfirmedRankOrb(v, window)) {
+            AMRemoveWidget(v, @"orb");
+        } else if (exactWidget && [hits[@"rightTop"] containsObject:v] && AMFeatureEnabled(@"rightTop") && AMConfirmedCombinedWidget(v, window)) {
+            AMRemoveWidget(v, @"rightTop");
+        } else {
+            AMSuppressView(v);
         }
     }
+    NSUInteger removedOrb = 0, removedRight = 0, blockedAI = 0, hiddenAI = 0;
+    for (UIView *v in hits[@"aiVoice"]) {
+        if (v.hidden) hiddenAI++;
+        if (!v.userInteractionEnabled) blockedAI++;
+    }
+    for (AMRemovedWidget *record in AMRemovedWidgets) {
+        if (record.parent.window != window || record.view.superview) continue;
+        if ([record.feature isEqualToString:@"orb"]) removedOrb++;
+        if ([record.feature isEqualToString:@"rightTop"]) removedRight++;
+    }
+    [report appendFormat:@"\n已移出层级: orb=%lu rightTop=%lu\nAI 原生/系统绘制层匹配: %lu\nAI 已隐藏: %lu，禁用交互: %lu\n", (unsigned long)removedOrb, (unsigned long)removedRight, (unsigned long)nativeAILayers, (unsigned long)hiddenAI, (unsigned long)blockedAI];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     [report appendFormat:@"\nAJXLabel=%d AJXContainerView=%d WINTabBar=%d\n", NSClassFromString(@"AJXLabel") != Nil, NSClassFromString(@"AJXContainerView") != Nil, NSClassFromString(@"WINTabBar") != Nil];
     [report appendString:@"\n候选类/坐标 (无用户文本)\n"];
@@ -506,10 +723,8 @@ static void AMScanWindow(UIWindow *window) {
 
 static void AMHideOrbOnAttach(UIView *view) {
     if (![NSThread isMainThread] || !view.window || !AMFeatureEnabled(@"orb") || view.hidden) return;
-    if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
-    [AMHiddenViews setObject:@YES forKey:view];
     AMOrbAttachHits++;
-    view.hidden = YES;
+    AMSuppressView(view);
 }
 
 static NSString *AMDiagnosticReport(void) {
@@ -559,10 +774,10 @@ static void AMScheduleScan(void) {
             @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"关闭后仍可三指长按进入设置；导航时建议关闭"},
         ]},
         @{@"title": @"界面精简", @"items": @[
-            @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"移除右侧「扫街榜 2026」橙色圆标"},
-            @{@"key": @"aiVoice", @"title": @"隐藏 AI 长按说话", @"detail": @"隐藏全局底栏「长按说话」及匹配的 AI 卡片"},
+            @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的扫街榜悬浮组件，其他版本可逆隐藏"},
+            @{@"key": @"aiVoice", @"title": @"隐藏 AI 长按说话", @"detail": @"禁用底栏 AI 的触控及各绘制层；保留其它标签索引"},
             @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"移除邀请活动入口/弹窗"},
-            @{@"key": @"rightTop", @"title": @"隐藏右上角组合入口", @"detail": @"隐藏实测右上角组合控件（券、企）；头像单项待确认"},
+            @{@"key": @"rightTop", @"title": @"隐藏右上角组合入口", @"detail": @"优先移除实测券/企组合组件；头像单项待确认"},
         ]},
     ];
 
@@ -618,7 +833,7 @@ static void AMScheduleScan(void) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"AMapNoAds 0.2.4 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
+    return [NSString stringWithFormat:@"AMapNoAds 0.2.5 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
 }
 
 - (void)applyTapped {
@@ -710,7 +925,7 @@ static UIViewController *AMPresenter(UIWindow *window) {
         if (!next) break;
         leaf = next;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.4 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.5 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -816,7 +1031,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.2.4] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.2.5] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -838,7 +1053,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.2.4] floating entry installed");
+        NSLog(@"[AMapNoAds 0.2.5] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -919,6 +1134,8 @@ static void AMStartEntrypoints(void) {
 @end
 @interface WINTabBar : UIView
 @end
+@interface WINTabBarSystemBar : UIView
+@end
 %group AM_AJXLabel
 %hook AJXLabel
 - (void)setAttributedString:(id)value {
@@ -949,15 +1166,19 @@ static void AMStartEntrypoints(void) {
 %hook WINTabBar
 - (void)layoutSubviews {
     %orig;
-    if ([NSThread isMainThread] && self.window && AMFeatureEnabled(@"aiVoice")) {
-        UIView *middle = AMConfirmedAITab(self, self.window);
-        if (middle && !middle.hidden) {
-            if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
-            [AMHiddenViews setObject:@YES forKey:middle];
-            middle.hidden = YES;
-        }
+    if ([NSThread isMainThread] && self.window) {
+        AMApplyAITabLayers(self, self.window);
     }
     AMScheduleScan();
+}
+%end
+%end
+%group AM_WINTabBarSystemBar
+%hook WINTabBarSystemBar
+- (void)layoutSubviews {
+    %orig;
+    if ([NSThread isMainThread] && self.window && [NSStringFromClass(self.superview.class) isEqualToString:@"WINTabBar"])
+        AMApplyAITabLayers(self.superview, self.window);
 }
 %end
 %end
@@ -1077,7 +1298,7 @@ static void AMInstallSplashHooks(void) {
 
 static void AMInstallLiveHooks(void) {
     AMInstallSplashHooks();
-    static BOOL label, labelText, container, tab, page, orb, island, widget, touch;
+    static BOOL label, labelText, container, tab, systemTab, page, orb, island, widget, touch;
     if (!label && AMMethodMatches(NSClassFromString(@"AJXLabel"), @selector(setAttributedString:), 'v', 1)) {
         label = YES;
         %init(AM_AJXLabel);
@@ -1093,6 +1314,10 @@ static void AMInstallLiveHooks(void) {
     if (!tab && [NSClassFromString(@"WINTabBar") isSubclassOfClass:UIView.class]) {
         tab = YES;
         %init(AM_WINTabBar);
+    }
+    if (!systemTab && [NSClassFromString(@"WINTabBarSystemBar") isSubclassOfClass:UIView.class]) {
+        systemTab = YES;
+        %init(AM_WINTabBarSystemBar);
     }
     if (!touch) {
         touch = YES;
@@ -1117,7 +1342,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.2.4] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.2.5] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
