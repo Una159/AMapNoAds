@@ -286,6 +286,47 @@ static BOOL AMContainsBothRideLabels(UIView *view) {
 }
 
 // 参考的底栏模型保留原有索引，只有可辨认的 AI 项才隐藏。
+// 真机点选证据（17.06.0）：WINTabBar 0,872 440x60;
+ // WINTabBarItem 178,876 85x54。仅匹配五个同排直系 item 中的中央项。
+static UIView *AMConfirmedAITab(UIView *bar, UIWindow *window) {
+    if (![NSStringFromClass(bar.class) isEqualToString:@"WINTabBar"] ||
+        ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"17.06.0"]) return nil;
+    CGRect bounds = AMRect(bar, window);
+    CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
+    if (!AMUsableRect(bounds, window) || CGRectGetWidth(bounds) < w * 0.88 ||
+        CGRectGetHeight(bounds) < 44 || CGRectGetHeight(bounds) > 90 ||
+        CGRectGetMidY(bounds) < h * 0.88) return nil;
+    NSMutableArray<UIView *> *items = [NSMutableArray array];
+    for (UIView *child in bar.subviews) {
+        if (![NSStringFromClass(child.class) isEqualToString:@"WINTabBarItem"]) continue;
+        CGRect r = AMRect(child, window);
+        if (!AMUsableRect(r, window) || CGRectGetWidth(r) < w * 0.13 || CGRectGetWidth(r) > w * 0.25 ||
+            CGRectGetHeight(r) < 35 || CGRectGetHeight(r) > 85 ||
+            !CGRectContainsRect(CGRectInset(bounds, -4, -4), r)) return nil;
+        [items addObject:child];
+    }
+    if (items.count != 5) return nil;
+    [items sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat x = CGRectGetMidX(AMRect(a, window)), y = CGRectGetMidX(AMRect(b, window));
+        if (x < y) return NSOrderedAscending;
+        if (x > y) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    CGFloat centerY = CGRectGetMidY(AMRect(items[2], window));
+    for (NSUInteger i = 0; i < items.count; i++) {
+        CGRect r = AMRect(items[i], window);
+        if (ABS(CGRectGetMidY(r) - centerY) > 8) return nil;
+        if (i) {
+            CGFloat distance = CGRectGetMidX(r) - CGRectGetMidX(AMRect(items[i-1], window));
+            if (distance < w * 0.13 || distance > w * 0.25) return nil;
+        }
+    }
+    UIView *middle = items[2];
+    if (ABS(CGRectGetMidX(AMRect(middle, window)) - CGRectGetMidX(bounds)) > w * 0.05 ||
+        !AMBottomAI(middle, window)) return nil;
+    return middle;
+}
+
 static UIView *AMTabModelTarget(UIView *view, UIWindow *window, NSSet<NSString *> *terms) {
     if (![NSStringFromClass(view.class) isEqualToString:@"WINTabBar"]) return nil;
     id list = AMReadObject(view, @"tabBarItems");
@@ -334,6 +375,39 @@ static BOOL AMConfirmedCombinedWidget(UIView *view, UIWindow *window) {
     return YES;
 }
 
+// 17.06.0 扫街榜真机点选：MapWidgetContainerView > WINAJXCombinedWidgetView
+// > UIView > WINAJXCombinedItemView > LOTAnimationView；单项 44×44。
+static BOOL AMConfirmedRankOrb(UIView *view, UIWindow *window) {
+    if (![NSStringFromClass(view.class) isEqualToString:@"WINAJXCombinedWidgetView"] ||
+        ![NSStringFromClass(view.superview.class) isEqualToString:@"MapWidgetContainerView"] ||
+        ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"17.06.0"]) return NO;
+    CGRect r = AMRect(view, window);
+    CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
+    CGFloat side = CGRectGetWidth(r);
+    if (!AMUsableRect(r, window) || side < 36 || side > 54 ||
+        ABS(CGRectGetHeight(r) - side) > 5 || CGRectGetMinX(r) < w * 0.82 ||
+        CGRectGetMidY(r) < h * 0.15 || CGRectGetMidY(r) > h * 0.25) return NO;
+    NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithArray:view.subviews];
+    NSUInteger numberOfItems = 0;
+    BOOL animation = NO;
+    for (NSUInteger i = 0; i < nodes.count && i < 64; i++) {
+        UIView *child = nodes[i];
+        NSString *name = NSStringFromClass(child.class);
+        CGRect c = AMRect(child, window);
+        if ([name isEqualToString:@"WINAJXCombinedItemView"]) {
+            numberOfItems++;
+            if (ABS(CGRectGetWidth(c) - side) > 5 || ABS(CGRectGetHeight(c) - side) > 5 ||
+                !CGRectContainsRect(CGRectInset(r, -3, -3), c)) return NO;
+            for (UIView *inner in child.subviews) {
+                if ([NSStringFromClass(inner.class) isEqualToString:@"LOTAnimationView"] &&
+                    CGRectContainsRect(CGRectInset(r, -3, -3), AMRect(inner, window))) animation = YES;
+            }
+        }
+        [nodes addObjectsFromArray:child.subviews];
+    }
+    return numberOfItems == 1 && animation;
+}
+
 static BOOL AMRideWidgetShape(UIView *v, UIWindow *window) {
     NSString *name = NSStringFromClass(v.class);
     if (![name containsString:@"Taxi"] && ![name containsString:@"Ride"]) return NO;
@@ -377,9 +451,9 @@ static void AMScanWindow(UIWindow *window) {
         CGRect r = AMRect(v, window);
         if (!AMUsableRect(r, window)) continue;
         NSString *name = NSStringFromClass(v.class);
-        if ([name isEqualToString:@"AGenUIAMapOrbView"] || [name isEqualToString:@"AGenUIVideoChatStaticIslandView"])
+        if ([name isEqualToString:@"AGenUIAMapOrbView"] || [name isEqualToString:@"AGenUIVideoChatStaticIslandView"] || AMConfirmedRankOrb(v, window))
             AMMark(hits, @"orb", v);
-        UIView *modelTarget = AMTabModelTarget(v, window, ai);
+        UIView *modelTarget = AMConfirmedAITab(v, window) ?: AMTabModelTarget(v, window, ai);
         if (modelTarget) AMMark(hits, @"aiVoice", modelTarget);
         if (AMBottomAI(v, window) && AMMatchesText(v, ai))
             AMMark(hits, @"aiVoice", AMSmallTarget(v, window, @"aiVoice"));
@@ -401,7 +475,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.3\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.4\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -544,7 +618,7 @@ static void AMScheduleScan(void) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"AMapNoAds 0.2.3 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
+    return [NSString stringWithFormat:@"AMapNoAds 0.2.4 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
 }
 
 - (void)applyTapped {
@@ -636,7 +710,7 @@ static UIViewController *AMPresenter(UIWindow *window) {
         if (!next) break;
         leaf = next;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.3 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.4 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -742,7 +816,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.2.3] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.2.4] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -764,7 +838,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.2.3] floating entry installed");
+        NSLog(@"[AMapNoAds 0.2.4] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -875,6 +949,14 @@ static void AMStartEntrypoints(void) {
 %hook WINTabBar
 - (void)layoutSubviews {
     %orig;
+    if ([NSThread isMainThread] && self.window && AMFeatureEnabled(@"aiVoice")) {
+        UIView *middle = AMConfirmedAITab(self, self.window);
+        if (middle && !middle.hidden) {
+            if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
+            [AMHiddenViews setObject:@YES forKey:middle];
+            middle.hidden = YES;
+        }
+    }
     AMScheduleScan();
 }
 %end
@@ -1035,7 +1117,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.2.3] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.2.4] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
