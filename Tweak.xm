@@ -95,6 +95,8 @@ static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode);
 // 调试规则仅保存版本、类名、父级路径及比例坐标，不保存宿主文本。
 static NSString *const AMDebugDefaultsKey = @"AMapNoAds.debug.rules.v1";
 static NSDictionary *AMDebugPreview;
+static const NSUInteger AMDebugRuleLimit = 32;
+static NSMutableDictionary<NSString *, NSString *> *AMDebugRuleStatus;
 static NSMutableDictionary *AMDebugTabs;
 static NSString *AMDebugVersion(void) {
     return [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
@@ -222,7 +224,7 @@ static NSString *AMText(id value) {
 static char AMAJXTextMatchKey;
 static NSUInteger AMSplashHits, AMOrbAttachHits;
 static BOOL AMSplashPresenterInstalled, AMSplashViewInstalled;
-static NSUInteger AMAIActionHits, AMWidgetActionHits, AMModelFilterHits;
+static NSUInteger AMAIActionHits, AMWidgetActionHits, AMModelFilterHits, AMAIDeadZoneHits;
 static BOOL AMAIItemHooks, AMAIBarHooks, AMWidgetModelHooks;
 
 static NSString *AMNormalize(id value) {
@@ -348,6 +350,21 @@ static NSArray *AMDebugPath(UIView *v, UIWindow *window) {
         [path addObject:NSStringFromClass(p.class)];
     return path;
 }
+// 同类兄弟序号及数量区分重叠的 AJX 容器；不读取任何业务文本。
+static NSArray *AMDebugSiblingPath(UIView *v, UIWindow *window) {
+    NSMutableArray *path = [NSMutableArray array];
+    for (UIView *p = v; p && p != window && p.superview && path.count < 5; p = p.superview) {
+        NSUInteger ordinal = 0, count = 0;
+        NSString *name = NSStringFromClass(p.class);
+        for (UIView *sibling in p.superview.subviews) {
+            if (![NSStringFromClass(sibling.class) isEqualToString:name]) continue;
+            if (sibling == p) ordinal = count;
+            count++;
+        }
+        [path addObject:@[@(ordinal), @(count)]];
+    }
+    return path;
+}
 static NSString *AMDebugOwner(UIView *v) {
     UIResponder *p = v;
     for (NSUInteger i = 0; p && i < 40; i++, p = p.nextResponder)
@@ -404,6 +421,7 @@ static NSDictionary *AMDebugMakeRule(UIView *v, UIWindow *window, BOOL detach) {
     return @{@"id": [@"debug:" stringByAppendingString:NSUUID.UUID.UUIDString],
              @"version": AMDebugVersion(), @"path": AMDebugPath(v, window),
              @"owner": AMDebugOwner(v), @"geometry": AMDebugGeometry(v, window),
+             @"siblings": AMDebugSiblingPath(v, window),
              @"tab": AMDebugCurrentTab(window) ?: @(-1),
              @"portrait": @(CGRectGetHeight(window.bounds) >= CGRectGetWidth(window.bounds)),
              @"mode": detach && AMDebugCanDetach(v, window) ? @"detach" : @"hide"};
@@ -416,6 +434,7 @@ static BOOL AMDebugMatches(UIView *v, UIWindow *window, NSDictionary *rule, NSNu
     if (![path isKindOfClass:NSArray.class] || ![geometry isKindOfClass:NSArray.class] || geometry.count != 4 ||
         ![path.firstObject isEqual:NSStringFromClass(v.class)] || !AMDebugSafeTarget(v, window) ||
         ![path isEqual:AMDebugPath(v, window)] || ![rule[@"owner"] isEqual:AMDebugOwner(v)]) return NO;
+    if (rule[@"siblings"] && ![rule[@"siblings"] isEqual:AMDebugSiblingPath(v, window)]) return NO;
     NSArray *current = AMDebugGeometry(v, window);
     for (NSUInteger i = 0; i < 4; i++) {
         CGFloat tolerance = i % 2 == 0 ? 5.0 / CGRectGetWidth(window.bounds) : 5.0 / CGRectGetHeight(window.bounds);
@@ -437,14 +456,21 @@ static void AMDebugRecordTab(UIView *bar, UIWindow *window) {
 static NSString *AMDebugJSON(void) {
     NSDictionary *document = @{@"schema": @1, @"hostVersion": AMDebugVersion(),
         @"rules": AMDebugSavedRules(), @"preview": AMDebugPreview ?: NSNull.null,
-        @"tabs": AMDebugTabs ?: @{}};
+        @"tabs": AMDebugTabs ?: @{}, @"ruleStatus": AMDebugRuleStatus ?: @{}};
     NSData *data = [NSJSONSerialization dataWithJSONObject:document options:NSJSONWritingPrettyPrinted error:NULL];
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
 }
 static BOOL AMDebugSavePreview(void) {
     if (!AMDebugPreview) return NO;
     NSMutableArray *rules = [AMDebugSavedRules() mutableCopy];
-    if (rules.count >= 12) return NO;
+    if (rules.count >= AMDebugRuleLimit) return NO;
+    NSMutableDictionary *signature = [AMDebugPreview mutableCopy];
+    [signature removeObjectForKey:@"id"];
+    for (NSDictionary *existing in rules) {
+        NSMutableDictionary *other = [existing mutableCopy];
+        [other removeObjectForKey:@"id"];
+        if ([other isEqual:signature]) { AMDebugPreview = nil; return YES; }
+    }
     [rules addObject:AMDebugPreview];
     [NSUserDefaults.standardUserDefaults setObject:rules forKey:AMDebugDefaultsKey];
     AMDebugPreview = nil;
@@ -656,6 +682,10 @@ static NSArray<UIView *> *AMConfirmedAITabLayers(UIView *bar, UIWindow *window) 
         !AMFeatureEnabled(@"aiVoice")) return NO;
     return [super pointInside:point withEvent:event];
 }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    AMAIDeadZoneHits += touches.count;
+    [super touchesBegan:touches withEvent:event];
+}
 @end
 static NSMapTable<UIView *, AMAIDeadZone *> *AMAIDeadZones;
 
@@ -843,9 +873,10 @@ static void AMScanWindow(UIWindow *window) {
     NSSet *ai = AMKnownAIText();
     NSSet *invite = AMKnownInviteText();
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSMutableArray<NSString *> *topCandidates = [NSMutableArray array];
     NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithArray:window.subviews];
     NSArray *debugRules = AMGet(@"master", YES) ? AMDebugActiveRules() : @[];
-    NSNumber *debugTab = debugRules.count ? AMDebugCurrentTab(window) : nil;
+    NSNumber *debugTab = AMDebugCurrentTab(window);
     NSMutableDictionary<NSString *, NSMutableArray<UIView *> *> *debugHits = [NSMutableDictionary dictionary];
     for (NSDictionary *rule in debugRules) if (rule[@"id"]) debugHits[rule[@"id"]] = [NSMutableArray array];
     NSUInteger cursor = 0, nativeAILayers = 0;
@@ -883,16 +914,17 @@ static void AMScanWindow(UIWindow *window) {
             AMMark(hits, @"invite", AMSmallTarget(v, window, @"invite"));
         if (AMTopRight(v, window) && CGRectGetHeight(r) > CGRectGetWidth(r) * 1.45 && (AMConfirmedCombinedWidget(v, window) || (AMRideWidgetShape(v, window) && AMContainsBothRideLabels(v))))
             AMMark(hits, @"rightTop", v);
-        if (candidates.count < 64 && ((CGRectGetMidY(r) > CGRectGetHeight(window.bounds) * 0.85 && CGRectGetHeight(r) <= 120 && (AMHasTabAncestor(v) || [name containsString:@"AJX"])) ||
-            (AMTopRight(v, window) && ![name hasPrefix:@"_"]))) {
+        if ((candidates.count < 64 && CGRectGetMidY(r) > CGRectGetHeight(window.bounds) * 0.85 && CGRectGetHeight(r) <= 120 && (AMHasTabAncestor(v) || [name containsString:@"AJX"])) ||
+            (topCandidates.count < 40 && AMTopRight(v, window) && ![name hasPrefix:@"_"])) {
             NSString *line = [NSString stringWithFormat:@"%@ %.0f,%.0f %.0fx%.0f <%@>", name, r.origin.x, r.origin.y, r.size.width, r.size.height, v.superview ? NSStringFromClass(v.superview.class) : @"-"];
-            if (![candidates containsObject:line]) [candidates addObject:line];
+            if (AMTopRight(v, window) && topCandidates.count < 40 && ![topCandidates containsObject:line]) [topCandidates addObject:line];
+            else if (candidates.count < 64 && ![candidates containsObject:line]) [candidates addObject:line];
         }
     }
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.7\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.8\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -900,16 +932,28 @@ static void AMScanWindow(UIWindow *window) {
     }
     NSMapTable<UIView *, NSString *> *debugDetach = [NSMapTable weakToStrongObjectsMapTable];
     NSUInteger debugApplied = 0, debugAmbiguous = 0;
+    AMDebugRuleStatus = [NSMutableDictionary dictionary];
     if (complete) for (NSDictionary *rule in debugRules) {
         NSArray *matches = debugHits[rule[@"id"]];
-        if (matches.count > 1) { debugAmbiguous++; continue; }
+        NSString *ruleID = rule[@"id"];
+        if (!ruleID) continue;
+        if (matches.count > 1) { debugAmbiguous++; AMDebugRuleStatus[ruleID] = @"歧义"; continue; }
         UIView *candidate = matches.firstObject;
-        if (!candidate) continue;
+        if (!candidate) {
+            BOOL detached = NO;
+            for (AMRemovedWidget *record in AMRemovedWidgets)
+                if ([record.feature isEqual:ruleID] && record.parent.window == window && !record.view.superview) { detached = YES; break; }
+            if (detached) { debugApplied++; AMDebugRuleStatus[ruleID] = @"已移出"; }
+            else AMDebugRuleStatus[ruleID] = @"未命中";
+            continue;
+        }
+        AMDebugRuleStatus[ruleID] = @"唯一命中";
         [desired addObject:candidate];
         debugApplied++;
         if ([rule[@"mode"] isEqual:@"detach"] && AMDebugCanDetach(candidate, window))
             [debugDetach setObject:rule[@"id"] forKey:candidate];
     }
+    [report appendFormat:@"当前底栏索引: %@（0首页/1探索/2 AI/3打车/4我的）\n", debugTab ?: @"未知"];
     [report appendFormat:@"调试规则：已保存 %lu，预览 %@，命中 %lu，歧义跳过 %lu；已记录底栏 %lu 页\n",
         (unsigned long)AMDebugSavedRules().count, AMDebugPreview ? @"有" : @"无", (unsigned long)debugApplied,
         (unsigned long)debugAmbiguous, (unsigned long)AMDebugTabs.count];
@@ -947,10 +991,13 @@ static void AMScanWindow(UIWindow *window) {
         if ([record.feature isEqualToString:@"rightTop"]) removedRight++;
     }
     [report appendFormat:@"\n已移出层级: orb=%lu rightTop=%lu\nAI 原生/系统绘制层匹配: %lu\nAI 已隐藏: %lu，禁用交互: %lu\n", (unsigned long)removedOrb, (unsigned long)removedRight, (unsigned long)nativeAILayers, (unsigned long)hiddenAI, (unsigned long)blockedAI];
+    [report appendFormat:@"AI 透明触控隔离层实际接收 %lu 次\n", (unsigned long)AMAIDeadZoneHits];
     [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     [report appendFormat:@"\nAJXLabel=%d AJXContainerView=%d WINTabBar=%d\n", NSClassFromString(@"AJXLabel") != Nil, NSClassFromString(@"AJXContainerView") != Nil, NSClassFromString(@"WINTabBar") != Nil];
-    [report appendString:@"\n候选类/坐标 (无用户文本)\n"];
+    [report appendString:@"\n右上角候选类/坐标 (无用户文本)\n"];
+    [report appendString:[topCandidates componentsJoinedByString:@"\n"]];
+    [report appendString:@"\n\n底栏候选类/坐标 (无用户文本)\n"];
     [report appendString:[candidates componentsJoinedByString:@"\n"]];
     AMLastReport = [report copy];
     AMDiagLog(AMLastReport);
@@ -1068,7 +1115,7 @@ static void AMScheduleScan(void) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"AMapNoAds 0.2.7 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
+    return [NSString stringWithFormat:@"AMapNoAds 0.2.8 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
 }
 
 - (void)applyTapped {
@@ -1097,9 +1144,43 @@ static void AMScheduleScan(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)debugRuleManager {
+    NSArray *rules = AMDebugSavedRules();
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"管理自定义规则"
+        message:@"显示最近一次扫描状态；未命中可能只是当前页面不同。点选单条规则可移除，不影响其他规则。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    for (NSUInteger i = 0; i < rules.count; i++) {
+        NSDictionary *rule = rules[i];
+        NSString *ruleID = rule[@"id"];
+        if (!ruleID.length) continue;
+        NSArray *path = rule[@"path"];
+        NSString *state = AMDebugRuleStatus[ruleID] ?: @"待扫描";
+        NSString *title = [NSString stringWithFormat:@"%lu. %@ 页%@ · %@", (unsigned long)i+1,
+            path.firstObject ?: @"?", rule[@"tab"] ?: @"?", state];
+        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"移除这条规则？" message:title preferredStyle:UIAlertControllerStyleAlert];
+                [confirm addAction:[UIAlertAction actionWithTitle:@"移除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+                    NSMutableArray *remaining = [AMDebugSavedRules() mutableCopy];
+                    NSIndexSet *matches = [remaining indexesOfObjectsPassingTest:^BOOL(NSDictionary *r, NSUInteger idx, BOOL *stop) {
+                        return [r[@"id"] isEqual:ruleID];
+                    }];
+                    [remaining removeObjectsAtIndexes:matches];
+                    [NSUserDefaults.standardUserDefaults setObject:remaining forKey:AMDebugDefaultsKey];
+                    [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); }];
+                }]];
+                [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+                [self presentViewController:confirm animated:YES completion:nil];
+            });
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
 - (void)debugMenu {
-    NSString *message = [NSString stringWithFormat:@"已保存 %lu/12 条；%@。\n点选后选择目标组件，返回页面立即预览。保存后跨启动生效；未保存预览仅本次进程有效。请在静止状态调试。",
-        (unsigned long)AMDebugSavedRules().count, AMDebugPreview ? @"有未保存预览" : @"无未保存预览"];
+    NSString *message = [NSString stringWithFormat:@"已保存 %lu/%lu 条；%@。\n点选后选择目标组件，返回页面立即预览。保存后跨启动生效；未保存预览仅本次进程有效。请在静止状态调试。",
+        (unsigned long)AMDebugSavedRules().count, (unsigned long)AMDebugRuleLimit, AMDebugPreview ? @"有未保存预览" : @"无未保存预览"];
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"实时调试" message:message preferredStyle:UIAlertControllerStyleAlert];
     if (!AMDebugPreview && AMGet(@"master", YES)) {
         [menu addAction:[UIAlertAction actionWithTitle:@"点选并预览" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
@@ -1112,7 +1193,7 @@ static void AMScheduleScan(void) {
         }]];
     }
     if (AMDebugPreview) {
-        if (AMDebugSavedRules().count < 12) [menu addAction:[UIAlertAction actionWithTitle:@"保存当前预览规则" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        if (AMDebugSavedRules().count < AMDebugRuleLimit) [menu addAction:[UIAlertAction actionWithTitle:@"保存当前预览规则" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             AMDebugSavePreview();
             [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); }];
         }]];
@@ -1124,6 +1205,11 @@ static void AMScheduleScan(void) {
     [menu addAction:[UIAlertAction actionWithTitle:@"复制调试 JSON（规则和底栏）" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         UIPasteboard.generalPasteboard.string = AMDebugJSON();
     }]];
+    if (AMDebugSavedRules().count) {
+        [menu addAction:[UIAlertAction actionWithTitle:@"管理已保存规则" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self debugRuleManager]; });
+        }]];
+    }
     if (AMDebugSavedRules().count || AMDebugPreview) {
         [menu addAction:[UIAlertAction actionWithTitle:@"恢复全部自定义规则" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
             AMDebugPreview = nil;
@@ -1231,7 +1317,7 @@ static UIViewController *AMPresenter(UIWindow *window) {
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.7 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.8 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -1338,7 +1424,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.2.7] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.2.8] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -1360,7 +1446,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.2.7] floating entry installed");
+        NSLog(@"[AMapNoAds 0.2.8] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -1727,7 +1813,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.2.7] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.2.8] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
