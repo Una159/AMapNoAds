@@ -1,0 +1,42 @@
+name: Build iOS tweak
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate project metadata
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, plistlib
+          p = pathlib.Path('.')
+          assert json.loads((p/'MobileCompiler.json').read_text())['name'] == 'AMapNoAds'
+          for f in ('AMapNoAds.plist', 'LocalLogosTest.plist'):
+              assert plistlib.loads((p/f).read_bytes())['Filter']['Bundles'] == ['com.autonavi.amap']
+          assert (p/'Tweak.xm').is_file()
+          PY
+      - name: Install build dependencies
+        run: |
+          brew install ldid xz make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Build rootless package
+        run: make package FINALPACKAGE=1
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: AMapNoAds-rootless
+          path: |
+            packages/*.deb
+          if-no-files-found: error
