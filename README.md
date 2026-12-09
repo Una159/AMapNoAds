@@ -6,7 +6,7 @@
 - 原生设置入口「插件」保留宿主已有导航按钮；不再依赖其出现才能打开设置。
 - 首次启动默认显示右侧「插件」悬浮按钮；三指长按约 1 秒是独立备用入口，关闭悬浮按钮后仍可使用。
 - 窗口启动、激活、重新成为 key window 时重新检查入口；不会重复添加。
-- 注入后控制台输出 `[AMapNoAds 0.2.6] dylib constructor` 和宿主 Bundle ID，设置页底部也显示版本。
+- 注入后控制台输出 `[AMapNoAds 0.2.7] dylib constructor` 和宿主 Bundle ID，设置页底部也显示版本。
 - 分组设置、应用/取消、旧偏好迁移。
 - 开屏广告拦截默认开启；总开关可停用拦截。
 - 0.2.2 在高德 17.06.0 真机报告中未命中目标。0.2.3 根据实际视图层级补充 WINAJXCombinedWidgetView 双项结构匹配、AJX 文本读取及点击后的合并扫描，开屏钩子增加迟加载补装与计数；实际效果待真机验证。
@@ -42,3 +42,10 @@ MIT
 - 匹配依据：宿主版本、方向、可读的底栏选中索引、控制器类名、五级视图类路径和比例几何；唯一命中才应用。禁止选中整页、地图容器、底栏、滚动列表、导航容器等大范围视图。未知索引回退到类路径和尺寸，不能保证跨页面语义一致。
 - 复制调试 JSON 包含自定义规则和运行中已读取到真实选中索引的底栏快照；不收集用户文本、地图地点或账号。未识别页面不伪造。此版本仍需真机验证。
 - 参考头文件 RMDGD 导出的是插件自身的六个 Objective-C 类（如 ATFlowState、ATFlowRenderedEntry、ATPanel），没有高德宿主方法实现；不直接复制参考插件实现，也不修改其授权逻辑。宿主头文件或 IPA 仍有助于从模型/布局层精准移除条目。
+
+
+### 0.2.7（二进制定向分析版）
+- 分析用户提供的 17.06.0 ARM64 主程序的 Objective-C 类/方法元数据，确认 `WINTabBarItem` 的 `handleTouchDown`、`handleTouchUpInside`、`onLongPressAction:`、`singleClick:`、`doubleclick:`；`WINTabBar` 的手势入口和 `tabBar:didSelectItem:`。在签名匹配、主线程、当前窗口及已确认中央五项结构时拦截，不更改四个其他标签索引，也不全局禁用语音。
+- 确认 `WINAJXCombinedWidgetView` 有 `shouldShowItemForModel:` 和 `combinedItemClick:`，模型 `WINWidgetViewItemModel` 有 `text`、`titleText`、`widgetDescription`。仅对精确推广文案增加显示前过滤与点击拦截；不得将静态方法存在等同于实测命中。未知 AJX 内容仍可点选诊断。
+- 右上角组合匹配新增打车页索引限制，避免误删首页相同尺寸的地图工具。读取宿主已验证的 `selectIndex` 签名作为系统底栏选中索引的回退。保留可逆移出及实时预览；未确认的独立头像不强制移除。
+- 诊断显示 AI 原生事件钩子状态、实际拦截次数、地图模型钩子与推广过滤/点击阻断数。实机测试仍需完成，尤其是 AI 触控、打车页组合、邀请和广告卡片，以及总开关恢复。不要在驾驶期间测试。

@@ -222,6 +222,8 @@ static NSString *AMText(id value) {
 static char AMAJXTextMatchKey;
 static NSUInteger AMSplashHits, AMOrbAttachHits;
 static BOOL AMSplashPresenterInstalled, AMSplashViewInstalled;
+static NSUInteger AMAIActionHits, AMWidgetActionHits, AMModelFilterHits;
+static BOOL AMAIItemHooks, AMAIBarHooks, AMWidgetModelHooks;
 
 static NSString *AMNormalize(id value) {
     NSString *text = AMText(value);
@@ -370,6 +372,19 @@ static NSNumber *AMDebugTabIndex(UIView *bar) {
         if (![items isKindOfClass:NSArray.class] || !selected) continue;
         NSUInteger i = [items indexOfObjectIdenticalTo:selected];
         if (i != NSNotFound && i < 5) return @(i);
+    }
+    // 17.06.0 主二进制确认 selectIndex 返回 NSInteger (q)。
+    if ([AMDebugVersion() isEqualToString:@"17.06.0"]) {
+        SEL sel = NSSelectorFromString(@"selectIndex");
+        Method m = class_getInstanceMethod(bar.class, sel);
+        char type[16] = {};
+        if (m && method_getNumberOfArguments(m) == 2) {
+            method_getReturnType(m, type, sizeof(type));
+            if (type[0] == 'q') {
+                NSInteger index = ((NSInteger (*)(id, SEL))objc_msgSend)(bar, sel);
+                if (index >= 0 && index < 5) return @(index);
+            }
+        }
     }
     return nil;
 }
@@ -539,6 +554,45 @@ static UIView *AMConfirmedAITab(UIView *bar, UIWindow *window) {
     return middle;
 }
 
+// 17.06.0 二进制确认的真实触摸/选择回调；仅限已点选确认的中央 AI 项。
+static UIView *AMActionAITab(UIView *bar) {
+    if (![NSThread isMainThread] || !AMFeatureEnabled(@"aiVoice") || !bar.window.isKeyWindow ||
+        bar.hidden || bar.alpha < 0.01) return nil;
+    return AMConfirmedAITab(bar, bar.window);
+}
+static BOOL AMBlockAIItem(UIView *item) {
+    if (!item || AMActionAITab(item.superview) != item) return NO;
+    AMAIActionHits++;
+    return YES;
+}
+static BOOL AMBlockAIGesture(UIView *bar, id gesture) {
+    UIView *middle = AMActionAITab(bar);
+    if (!middle || ![gesture isKindOfClass:UIGestureRecognizer.class]) return NO;
+    CGPoint p = [(UIGestureRecognizer *)gesture locationInView:bar];
+    // 相邻项存在重叠区域时取中心间分界线，防止误伤相邻入口。
+    CGRect r = [middle convertRect:middle.bounds toView:bar];
+    CGFloat center = CGRectGetMidX(r), left = CGRectGetMinX(r), right = CGRectGetMaxX(r);
+    for (UIView *v in bar.subviews) {
+        if (v == middle || ![NSStringFromClass(v.class) isEqualToString:@"WINTabBarItem"]) continue;
+        CGFloat x = CGRectGetMidX([v convertRect:v.bounds toView:bar]);
+        if (x < center) left = MAX(left, (x + center)/2);
+        else if (x > center) right = MIN(right, (x + center)/2);
+    }
+    if (p.x < left || p.x > right || p.y < CGRectGetMinY(r) || p.y > CGRectGetMaxY(r)) return NO;
+    AMAIActionHits++;
+    return YES;
+}
+static BOOL AMBlockSystemAISelection(UIView *bar, id systemBar, id item) {
+    UIView *middle = AMActionAITab(bar);
+    if (!middle || ![systemBar isKindOfClass:UITabBar.class] ||
+        systemBar != AMReadObject(bar, @"systemTabBar")) return NO;
+    id native = AMReadObject(bar, @"tabBarItems"), system = AMReadObject(systemBar, @"items");
+    if (![native isKindOfClass:NSArray.class] || ![system isKindOfClass:NSArray.class] ||
+        [native count] != 5 || [system count] != 5 || native[2] != middle || system[2] != item) return NO;
+    AMAIActionHits++;
+    return YES;
+}
+
 // iOS 液态玻璃底栏同时包含宿主触控项和两套系统绘制按钮。
 // 只有五个系统按钮与已确认中央宿主项一一对齐时才匹配，绝不移除系统 tab 数据。
 static NSArray<UIView *> *AMConfirmedAITabLayers(UIView *bar, UIWindow *window) {
@@ -671,6 +725,9 @@ static UIView *AMTabModelTarget(UIView *view, UIWindow *window, NSSet<NSString *
 // 17.06.0 实测组合组件：44×88、两个相邻 44×44 item。
 static BOOL AMConfirmedCombinedWidget(UIView *view, UIWindow *window) {
     if (![NSStringFromClass(view.class) isEqualToString:@"WINAJXCombinedWidgetView"] || !AMTopRight(view, window)) return NO;
+    // 不把首页同样大小的功能组误当作打车页券/企。
+    if (![AMDebugVersion() isEqualToString:@"17.06.0"] ||
+        ![AMDebugCurrentTab(window) isEqual:@3]) return NO;
     CGRect r = AMRect(view, window);
     CGFloat width = CGRectGetWidth(r), height = CGRectGetHeight(r);
     if (width < 34 || width > 65 || height < width * 1.7 || height > width * 3.4) return NO;
@@ -755,6 +812,26 @@ static BOOL AMRideWidgetShape(UIView *v, UIWindow *window) {
     return rows == 3;
 }
 
+// 源头可见性过滤只认确切推广文案，不对邀请业务管理器或整个 widget 类型动手。
+static BOOL AMBlockPromoModel(id model) {
+    if (![NSThread isMainThread] || ![AMDebugVersion() isEqualToString:@"17.06.0"] ||
+        ![NSStringFromClass([model class]) isEqualToString:@"WINWidgetViewItemModel"]) return NO;
+    for (NSString *key in @[@"text", @"titleText", @"widgetDescription"]) {
+        id value = AMReadObject(model, key);
+        if (AMFeatureEnabled(@"invite") && AMTermMatches(value, AMKnownInviteText())) return YES;
+        if (AMFeatureEnabled(@"orb") && AMTermMatches(value, [NSSet setWithArray:@[@"扫街榜2026", @"扫街榜 2026", @"高德扫街榜"]])) return YES;
+    }
+    return NO;
+}
+static BOOL AMBlockWidgetAction(UIView *view) {
+    if (![NSThread isMainThread] || !view.window.isKeyWindow) return NO;
+    if ((AMFeatureEnabled(@"orb") && AMConfirmedRankOrb(view, view.window)) ||
+        (AMFeatureEnabled(@"rightTop") && AMConfirmedCombinedWidget(view, view.window))) {
+        AMWidgetActionHits++;
+        return YES;
+    }
+    return NO;
+}
 static void AMScanWindow(UIWindow *window) {
     UIView *root = window.rootViewController.viewIfLoaded;
     if (!root || !window.isKeyWindow || window.hidden) return;
@@ -815,7 +892,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.6\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.7\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -870,6 +947,7 @@ static void AMScanWindow(UIWindow *window) {
         if ([record.feature isEqualToString:@"rightTop"]) removedRight++;
     }
     [report appendFormat:@"\n已移出层级: orb=%lu rightTop=%lu\nAI 原生/系统绘制层匹配: %lu\nAI 已隐藏: %lu，禁用交互: %lu\n", (unsigned long)removedOrb, (unsigned long)removedRight, (unsigned long)nativeAILayers, (unsigned long)hiddenAI, (unsigned long)blockedAI];
+    [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     [report appendFormat:@"\nAJXLabel=%d AJXContainerView=%d WINTabBar=%d\n", NSClassFromString(@"AJXLabel") != Nil, NSClassFromString(@"AJXContainerView") != Nil, NSClassFromString(@"WINTabBar") != Nil];
     [report appendString:@"\n候选类/坐标 (无用户文本)\n"];
@@ -932,8 +1010,8 @@ static void AMScheduleScan(void) {
         ]},
         @{@"title": @"界面精简", @"items": @[
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的扫街榜悬浮组件，其他版本可逆隐藏"},
-            @{@"key": @"aiVoice", @"title": @"隐藏 AI 长按说话", @"detail": @"禁用底栏 AI 的触控及各绘制层；保留其它标签索引"},
-            @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"移除邀请活动入口/弹窗"},
+            @{@"key": @"aiVoice", @"title": @"隐藏 AI 长按说话", @"detail": @"拦截原生触摸、长按和选择事件；保留其它标签索引"},
+            @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"精确推广模型优先过滤；未知 AJX 入口待定位"},
             @{@"key": @"rightTop", @"title": @"隐藏右上角组合入口", @"detail": @"优先移除实测券/企组合组件；头像单项待确认"},
         ]},
     ];
@@ -990,7 +1068,7 @@ static void AMScheduleScan(void) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"AMapNoAds 0.2.6 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
+    return [NSString stringWithFormat:@"AMapNoAds 0.2.7 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
 }
 
 - (void)applyTapped {
@@ -1153,7 +1231,7 @@ static UIViewController *AMPresenter(UIWindow *window) {
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.6 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.7 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -1260,7 +1338,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.2.6] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.2.7] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -1282,7 +1360,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.2.6] floating entry installed");
+        NSLog(@"[AMapNoAds 0.2.7] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -1458,6 +1536,53 @@ static void AMStartEntrypoints(void) {
 %end
 %end
 
+@interface WINTabBarItem : UIView
+@end
+%group AM_AINativeItem
+%hook WINTabBarItem
+- (void)handleTouchDown { if (!AMBlockAIItem(self)) %orig; }
+- (void)handleTouchUpInside { if (!AMBlockAIItem(self)) %orig; }
+- (void)onLongPressAction:(id)gesture { if (!AMBlockAIItem(self)) %orig; }
+- (void)singleClick:(id)gesture { if (!AMBlockAIItem(self)) %orig; }
+- (void)doubleclick:(id)gesture { if (!AMBlockAIItem(self)) %orig; }
+%end
+%end
+%group AM_AINativeBar
+%hook WINTabBar
+- (BOOL)gestureRecognizerShouldBegin:(id)gesture {
+    if (([gesture isKindOfClass:UITapGestureRecognizer.class] || [gesture isKindOfClass:UILongPressGestureRecognizer.class]) &&
+        AMBlockAIGesture(self, gesture)) return NO;
+    return %orig;
+}
+- (void)handleTap:(id)gesture { if (!AMBlockAIGesture(self, gesture)) %orig; }
+- (void)handleLongPress:(id)gesture { if (!AMBlockAIGesture(self, gesture)) %orig; }
+- (void)handleDoubleTap:(id)gesture { if (!AMBlockAIGesture(self, gesture)) %orig; }
+- (void)handleEggLongPress:(id)gesture { if (!AMBlockAIGesture(self, gesture)) %orig; }
+- (void)selectItem:(id)item {
+    UIView *middle = AMActionAITab(self);
+    if (middle && middle == item) { AMAIActionHits++; return; }
+    %orig;
+}
+- (void)tabBar:(id)bar didSelectItem:(id)item {
+    if (AMBlockSystemAISelection(self, bar, item)) return;
+    %orig;
+}
+%end
+%end
+%group AM_WidgetModelActions
+%hook WINAJXCombinedWidgetView
+- (BOOL)shouldShowItemForModel:(id)model {
+    if (AMBlockPromoModel(model)) { AMModelFilterHits++; return NO; }
+    return %orig;
+}
+- (void)combinedItemClick:(id)item {
+    if (AMBlockWidgetAction(self)) return;
+    if (AMBlockPromoModel(AMReadObject(item, @"model"))) { AMWidgetActionHits++; return; }
+    %orig;
+}
+%end
+%end
+
 // ============ 原生设置入口：保留宿主按钮并去重 ============
 static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned int arguments) {
     if (!cls) return NO;
@@ -1527,6 +1652,37 @@ static void AMInstallSplashHooks(void) {
 
 static void AMInstallLiveHooks(void) {
     AMInstallSplashHooks();
+    if ([AMDebugVersion() isEqualToString:@"17.06.0"]) {
+        Class itemClass = NSClassFromString(@"WINTabBarItem");
+        Class barClass = NSClassFromString(@"WINTabBar");
+        Class widgetClass = NSClassFromString(@"WINAJXCombinedWidgetView");
+        if (!AMAIItemHooks && [itemClass isSubclassOfClass:UIView.class] &&
+            AMMethodMatches(itemClass, @selector(handleTouchDown), 'v', 0) &&
+            AMMethodMatches(itemClass, @selector(handleTouchUpInside), 'v', 0) &&
+            AMMethodMatches(itemClass, @selector(onLongPressAction:), 'v', 1) &&
+            AMMethodMatches(itemClass, @selector(singleClick:), 'v', 1) &&
+            AMMethodMatches(itemClass, @selector(doubleclick:), 'v', 1)) {
+            %init(AM_AINativeItem);
+            AMAIItemHooks = YES;
+        }
+        if (!AMAIBarHooks && [barClass isSubclassOfClass:UIView.class] &&
+            AMMethodMatches(barClass, @selector(gestureRecognizerShouldBegin:), 'B', 1) &&
+            AMMethodMatches(barClass, @selector(handleTap:), 'v', 1) &&
+            AMMethodMatches(barClass, @selector(handleLongPress:), 'v', 1) &&
+            AMMethodMatches(barClass, @selector(handleDoubleTap:), 'v', 1) &&
+            AMMethodMatches(barClass, @selector(handleEggLongPress:), 'v', 1) &&
+            AMMethodMatches(barClass, @selector(selectItem:), 'v', 1) &&
+            AMMethodMatches(barClass, @selector(tabBar:didSelectItem:), 'v', 2)) {
+            %init(AM_AINativeBar);
+            AMAIBarHooks = YES;
+        }
+        if (!AMWidgetModelHooks && [widgetClass isSubclassOfClass:UIView.class] &&
+            AMMethodMatches(widgetClass, @selector(shouldShowItemForModel:), 'B', 1) &&
+            AMMethodMatches(widgetClass, @selector(combinedItemClick:), 'v', 1)) {
+            %init(AM_WidgetModelActions);
+            AMWidgetModelHooks = YES;
+        }
+    }
     static BOOL label, labelText, container, tab, systemTab, page, orb, island, widget, touch;
     if (!label && AMMethodMatches(NSClassFromString(@"AJXLabel"), @selector(setAttributedString:), 'v', 1)) {
         label = YES;
@@ -1571,7 +1727,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.2.6] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.2.7] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
