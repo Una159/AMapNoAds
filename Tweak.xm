@@ -95,6 +95,11 @@ static void AMInstallLiveHooks(void);
 static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode);
 static void AMBeginBatchProbe(UIWindow *window);
 static void AMBeginCategoryProbe(UIWindow *window, NSString *group);
+static BOOL AMFeedLayoutHooks;
+static NSUInteger AMFeedCollapsedSizes;
+static NSNumber *AMFeedActiveTab;
+static __weak UIWindow *AMFeedActiveWindow;
+static char AMFeedLayoutStateKey;
 
 static NSArray<NSDictionary *> *AMCategories(void) {
     return @[
@@ -623,6 +628,88 @@ static NSDictionary *AMDebugScrollAnchor(UIView *v, UIWindow *window) {
             @"geometry": @[@(CGRectGetMinX(r)/w), @(CGRectGetMinY(r)/h), @(CGRectGetWidth(r)/w), @(CGRectGetHeight(r)/h)]};
     }
     return nil;
+}
+// 首页推荐流的可逆布局过滤：原始数据、section/item 索引维持不变。
+static BOOL AMFeedTokenMatches(id value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    static NSSet *classes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        classes = [NSSet setWithArray:@[@"cc-feed-waterfall-cell", @"cc-feed-tabs-cell",
+            @"cc-feed-spacer-cell", @"atom-new-rank-info-by-type-v2"]];
+    });
+    for (NSString *token in [value componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet])
+        if ([classes containsObject:token]) return YES;
+    return NO;
+}
+static BOOL AMFeedNodeMatches(id root) {
+    if (!root) return NO;
+    NSMutableArray *pending = [NSMutableArray arrayWithObject:root];
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    for (NSUInteger i=0; i<pending.count && i<96; i++) {
+        id node = pending[i];
+        if ([seen containsObject:node]) continue;
+        [seen addObject:node];
+        id props = AMReadObject(AMReadObject(node, @"propertyModel"), @"attributeProps");
+        if (!props) props = AMReadObject(node, @"attributeProps");
+        if ([props isKindOfClass:NSDictionary.class] &&
+            (AMFeedTokenMatches(props[@"class"]) || AMFeedTokenMatches(props[@"className"]))) return YES;
+        id childRoot = AMReadObject(node, @"rootCellModel");
+        if (childRoot && pending.count < 96) [pending addObject:childRoot];
+        id children = AMReadObject(node, @"childrenArray");
+        if ([children isKindOfClass:NSArray.class]) {
+            for (id child in children) {
+                if (pending.count >= 96) break;
+                [pending addObject:child];
+            }
+        }
+    }
+    return NO;
+}
+static BOOL AMFeedLayoutScope(UICollectionView *list, UICollectionViewLayout *layout) {
+    return [NSThread isMainThread] && AMFeedLayoutHooks && AMFeatureEnabled(@"homeFeedCollapse") &&
+        [AMDebugVersion() isEqualToString:@"17.06.0"] && [AMFeedActiveTab isEqual:@0] &&
+        list.window && list.window == AMFeedActiveWindow &&
+        [NSStringFromClass(list.class) isEqualToString:@"AJXCollectioinView"] &&
+        [NSStringFromClass(layout.class) isEqualToString:@"AJXCollectionViewWaterfallLayout"];
+}
+static id AMReadIndexedObject(id object, NSString *name, NSInteger index) {
+    if (!object || index < 0) return nil;
+    SEL sel = NSSelectorFromString(name);
+    Method m = class_getInstanceMethod(object_getClass(object), sel);
+    if (!m || strcmp(method_getTypeEncoding(m), "@24@0:8q16") != 0) return nil;
+    @try { return ((id (*)(id, SEL, NSInteger))objc_msgSend)(object, sel, index); }
+    @catch (__unused NSException *e) { return nil; }
+}
+static NSArray *AMFeedSectionCells(id element, NSInteger section) {
+    if (section < 0) return nil;
+    id model = AMReadObject(element, @"listModel");
+    id sections = AMReadObject(model, @"sections");
+    id sectionModel = [sections isKindOfClass:NSArray.class] && (NSUInteger)section < [sections count] ?
+        sections[section] : AMReadIndexedObject(model, @"getSectionModel:", section);
+    id cells = AMReadObject(sectionModel, @"cells");
+    return [cells isKindOfClass:NSArray.class] ? cells : nil;
+}
+static BOOL AMFeedEntireSection(id element, NSInteger section) {
+    NSArray *cells = AMFeedSectionCells(element, section);
+    if (!cells.count || cells.count > 256) return NO;
+    for (id cell in cells) if (!AMFeedNodeMatches(cell)) return NO;
+    return YES;
+}
+static BOOL AMFeedCollapseItem(id element, NSIndexPath *path) {
+    if (!path || path.section < 0 || path.item < 0) return NO;
+    NSArray *cells = AMFeedSectionCells(element, path.section);
+    return path.item < (NSInteger)cells.count && AMFeedNodeMatches(cells[path.item]);
+}
+static void AMFeedRefreshLayout(UIView *view) {
+    if (![view isKindOfClass:UICollectionView.class] || ![NSStringFromClass(view.class) isEqualToString:@"AJXCollectioinView"]) return;
+    UICollectionView *list = (UICollectionView *)view;
+    if (![NSStringFromClass(list.collectionViewLayout.class) isEqualToString:@"AJXCollectionViewWaterfallLayout"]) return;
+    BOOL enabled = AMFeedLayoutScope(list, list.collectionViewLayout);
+    NSNumber *prior = objc_getAssociatedObject(list, &AMFeedLayoutStateKey);
+    if ((!prior && !enabled) || [prior isEqual:@(enabled)]) return;
+    objc_setAssociatedObject(list, &AMFeedLayoutStateKey, @(enabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [list.collectionViewLayout invalidateLayout];
 }
 static BOOL AMDebugCanDetach(UIView *v, UIWindow *window) {
     return AMDebugSafeTarget(v, window) &&
@@ -1290,6 +1377,8 @@ static void AMScanWindow(UIWindow *window) {
     NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithArray:window.subviews];
     NSArray *debugRules = AMGet(@"master", YES) ? AMDebugActiveRules() : @[];
     NSNumber *debugTab = AMDebugCurrentTab(window);
+    AMFeedActiveTab = debugTab;
+    AMFeedActiveWindow = window;
     NSMutableDictionary<NSString *, NSMutableArray<UIView *> *> *debugHits = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, UIView *> *debugBoundTargets = [NSMutableDictionary dictionary];
     NSMutableArray<NSDictionary *> *eligibleRules = [NSMutableArray array];
@@ -1329,6 +1418,7 @@ static void AMScanWindow(UIWindow *window) {
         CGRect r = AMRect(v, window);
         if (!AMUsableRect(r, window)) continue;
         NSString *name = NSStringFromClass(v.class);
+        if ([name isEqualToString:@"AJXCollectioinView"]) AMFeedRefreshLayout(v);
         if ([name isEqualToString:@"WINTabBar"]) {
             AMSyncCompactTab(v, window);
             if (AMCompactActive(v)) compactBars++;
@@ -1367,7 +1457,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.2\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1417,6 +1507,7 @@ static void AMScanWindow(UIWindow *window) {
         }
         [NSUserDefaults.standardUserDefaults setObject:saved forKey:AMDebugDefaultsKey];
     }
+    [report appendFormat:@"首页推荐流布局钩子=%d，折叠尺寸累计=%lu（%@）\n", AMFeedLayoutHooks, (unsigned long)AMFeedCollapsedSizes, AMFeatureEnabled(@"homeFeedCollapse") ? @"开" : @"关"];
     [report appendFormat:@"当前底栏索引: %@（0首页/1探索/2 AI/3打车/4我的）\n", debugTab ?: @"未知"];
     [report appendFormat:@"当前页面适用规则：%lu\n", (unsigned long)eligibleRules.count];
     [report appendFormat:@"调试规则：已保存 %lu，预览 %@，命中 %lu，歧义跳过 %lu；已记录底栏 %lu 页\n",
@@ -1600,6 +1691,7 @@ static void AMScheduleScan(void) {
             @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"可选备用入口；双指长按始终可打开设置", @"icon":@"hand.tap"}
         ]},
         @{@"title": @"内置精简", @"items": @[
+            @{@"key": @"homeFeedCollapse", @"title": @"移除首页榜单与推荐流", @"detail": @"已知推荐模板走原生瀑布流尺寸折叠，不再保留大块图片空白", @"icon":@"rectangle.stack.badge.minus"},
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的悬浮组件", @"icon":@"eye.slash"},
             @{@"key": @"aiVoice", @"title": @"移除 AI 长按说话", @"detail": @"17.06.0 优先四项原生布局", @"icon":@"mic.slash"},
             @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"仅拦截已确认的推广入口", @"icon":@"gift"},
@@ -1637,7 +1729,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.4.1";
+    title.text = @"极简地图 · 0.4.2";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2035,7 +2127,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.1 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.2 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -2202,7 +2294,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.4.1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.4.2] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2228,7 +2320,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.4.1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.4.2] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2311,6 +2403,10 @@ static void AMStartEntrypoints(void) {
 @end
 @interface AJXAnimatedImageView : UIView
 @end
+@interface AJXCollectionViewElement : NSObject
+@end
+@interface AJXCollectionViewElement2 : NSObject
+@end
 @interface WINTabBar : UIView
 @end
 @interface WINTabBarSystemBar : UIView
@@ -2338,6 +2434,48 @@ static void AMStartEntrypoints(void) {
 - (void)setElement:(id)value {
     %orig;
     AMScheduleScan();
+}
+%end
+%end
+%group AM_FeedLayout1
+%hook AJXCollectionViewElement
+- (CGSize)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)path {
+    CGSize original = %orig;
+    if (AMFeedLayoutScope(view, layout) && AMFeedCollapseItem(self, path) && original.width > 0 && original.height > 0) {
+        AMFeedCollapsedSizes++;
+        return CGSizeMake(original.width, 0);
+    }
+    return original;
+}
+- (CGFloat)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout minimumInteritemSpacingForSectionAtIndex:(NSInteger)section {
+    if (AMFeedLayoutScope(view, layout) && AMFeedEntireSection(self, section)) return 0;
+    return %orig;
+}
+- (UIEdgeInsets)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout insetForSectionAtIndex:(NSInteger)section {
+    UIEdgeInsets original = %orig;
+    if (AMFeedLayoutScope(view, layout) && AMFeedEntireSection(self, section)) { original.top = 0; original.bottom = 0; }
+    return original;
+}
+%end
+%end
+%group AM_FeedLayout2
+%hook AJXCollectionViewElement2
+- (CGSize)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)path {
+    CGSize original = %orig;
+    if (AMFeedLayoutScope(view, layout) && AMFeedCollapseItem(self, path) && original.width > 0 && original.height > 0) {
+        AMFeedCollapsedSizes++;
+        return CGSizeMake(original.width, 0);
+    }
+    return original;
+}
+- (CGFloat)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout minimumInteritemSpacingForSectionAtIndex:(NSInteger)section {
+    if (AMFeedLayoutScope(view, layout) && AMFeedEntireSection(self, section)) return 0;
+    return %orig;
+}
+- (UIEdgeInsets)collectionView:(UICollectionView *)view layout:(UICollectionViewLayout *)layout insetForSectionAtIndex:(NSInteger)section {
+    UIEdgeInsets original = %orig;
+    if (AMFeedLayoutScope(view, layout) && AMFeedEntireSection(self, section)) { original.top = 0; original.bottom = 0; }
+    return original;
 }
 %end
 %end
@@ -2629,8 +2767,24 @@ static void AMInstallLiveHooks(void) {
         }
     }
     static BOOL label, labelText, container, tab, systemTab, page, orb, island, widget, touch, rebound;
-    static BOOL imageLoaded, imageAttach;
+    static BOOL imageLoaded, imageAttach, feed1, feed2;
     if ([AMDebugVersion() isEqualToString:@"17.06.0"]) {
+        Class firstFeed = NSClassFromString(@"AJXCollectionViewElement");
+        Class secondFeed = NSClassFromString(@"AJXCollectionViewElement2");
+        SEL sizeSel = @selector(collectionView:layout:sizeForItemAtIndexPath:);
+        SEL spacingSel = @selector(collectionView:layout:minimumInteritemSpacingForSectionAtIndex:);
+        SEL insetSel = @selector(collectionView:layout:insetForSectionAtIndex:);
+        if (!feed1 && AMExactMethodEncoding(firstFeed, sizeSel, "{CGSize=dd}40@0:8@16@24@32") &&
+            AMExactMethodEncoding(firstFeed, spacingSel, "d40@0:8@16@24q32") &&
+            AMExactMethodEncoding(firstFeed, insetSel, "{UIEdgeInsets=dddd}40@0:8@16@24q32")) {
+            %init(AM_FeedLayout1); feed1 = YES;
+        }
+        if (!feed2 && AMExactMethodEncoding(secondFeed, sizeSel, "{CGSize=dd}40@0:8@16@24@32") &&
+            AMExactMethodEncoding(secondFeed, spacingSel, "d40@0:8@16@24q32") &&
+            AMExactMethodEncoding(secondFeed, insetSel, "{UIEdgeInsets=dddd}40@0:8@16@24q32")) {
+            %init(AM_FeedLayout2); feed2 = YES;
+        }
+        AMFeedLayoutHooks = feed1 || feed2;
         Class image = NSClassFromString(@"AJXImageView");
         Class animated = NSClassFromString(@"AJXAnimatedImageView");
         if (!imageLoaded && [image isSubclassOfClass:UIView.class] &&
@@ -2686,7 +2840,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.4.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.4.2] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
