@@ -873,6 +873,8 @@ static BOOL AMContainsBothRideLabels(UIView *view) {
 @property(nonatomic, weak) UIView *middle;
 @property(nonatomic, copy) NSArray<UITabBarItem *> *fullItems;
 @property(nonatomic, copy) NSArray<UITabBarItem *> *visibleItems;
+@property(nonatomic, copy) NSArray<UIView *> *nativeItems;
+@property(nonatomic, copy) NSIndexSet *removedIndices;
 @property(nonatomic) BOOL updating;
 @end
 @implementation AMCompactTabState
@@ -881,6 +883,13 @@ static char AMCompactStateKey;
 static BOOL AMAICompactHooks;
 static AMCompactTabState *AMCompactState(UIView *bar) {
     return bar ? objc_getAssociatedObject(bar, &AMCompactStateKey) : nil;
+}
+static NSIndexSet *AMRemovedTabIndices(void) {
+    NSMutableIndexSet *indices = [NSMutableIndexSet indexSet];
+    if (AMFeatureEnabled(@"tabExplore")) [indices addIndex:1];
+    if (AMFeatureEnabled(@"aiVoice")) [indices addIndex:2];
+    if (AMFeatureEnabled(@"tabTaxi")) [indices addIndex:3];
+    return indices;
 }
 static BOOL AMCompactActive(UIView *bar) {
     AMCompactTabState *state = AMCompactState(bar);
@@ -936,9 +945,10 @@ static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
     if (state.updating) return;
     UITabBar *system = AMReadObject(bar, @"systemTabBar");
     NSArray *full = AMReadObject(bar, @"systemItems"), *native = AMReadObject(bar, @"tabBarItems");
-    BOOL enabled = AMFeatureEnabled(@"aiVoice");
-    if (state && (!enabled || state.systemBar != system || ![full isEqual:state.fullItems] ||
-                  ![native isKindOfClass:NSArray.class] || native.count != 5 || native[2] != state.middle)) {
+    NSIndexSet *removed = AMRemovedTabIndices();
+    BOOL enabled = removed.count > 0;
+    if (state && (!enabled || ![removed isEqual:state.removedIndices] || state.systemBar != system || ![full isEqual:state.fullItems] ||
+                  ![native isKindOfClass:NSArray.class] || native.count != 5 || ![native isEqualToArray:state.nativeItems])) {
         state.updating = YES;
         if ([state.systemBar.items isEqualToArray:state.visibleItems]) {
             UITabBarItem *selected = state.systemBar.selectedItem;
@@ -951,7 +961,7 @@ static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
             [state.systemBar setItems:restore animated:NO];
             if ([restore containsObject:selected]) state.systemBar.selectedItem = selected;
         }
-        AMRestoreView(state.middle);
+        [state.removedIndices enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) { AMRestoreView(state.nativeItems[idx]); }];
         objc_setAssociatedObject(bar, &AMCompactStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [bar setNeedsLayout];
         state = nil;
@@ -968,11 +978,15 @@ static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
             ![native[i] isKindOfClass:UIView.class] || ((UIView *)native[i]).superview != bar) return;
     }
     UITabBarItem *selected = system.selectedItem;
-    if (!selected || selected == full[2] || ![full containsObject:selected]) return;
+    if (!selected || ![full containsObject:selected] || [removed containsIndex:[full indexOfObjectIdenticalTo:selected]]) return;
     if (!state) {
         state = [AMCompactTabState new];
         state.middle = middle; state.systemBar = system; state.fullItems = full;
-        state.visibleItems = @[full[0],full[1],full[3],full[4]];
+        state.nativeItems = native;
+        state.removedIndices = removed;
+        NSMutableArray *visible = [full mutableCopy];
+        [visible removeObjectsAtIndexes:removed];
+        state.visibleItems = visible;
         objc_setAssociatedObject(bar, &AMCompactStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     state.updating = YES;
@@ -982,7 +996,7 @@ static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
     [system setItems:state.visibleItems animated:NO];
     if ([system.items isEqualToArray:state.visibleItems]) {
         system.selectedItem = selected;
-        AMSuppressView(middle);
+        [removed enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) { AMSuppressView(native[idx]); }];
         [bar setNeedsLayout];
         [system setNeedsLayout];
     }
@@ -996,7 +1010,11 @@ static UIView *AMActionAITab(UIView *bar) {
     return AMConfirmedAITab(bar, bar.window);
 }
 static BOOL AMBlockAIItem(UIView *item) {
-    if (!item || AMActionAITab(item.superview) != item) return NO;
+    if (!item) return NO;
+    UIView *bar = item.superview;
+    AMCompactTabState *state = AMCompactState(bar);
+    BOOL removed = AMCompactActive(bar) && [state.removedIndices containsIndex:[state.nativeItems indexOfObjectIdenticalTo:item]];
+    if (!removed && AMActionAITab(bar) != item) return NO;
     AMAIActionHits++;
     return YES;
 }
@@ -1019,6 +1037,9 @@ static BOOL AMBlockAIGesture(UIView *bar, id gesture) {
     return YES;
 }
 static BOOL AMBlockSystemAISelection(UIView *bar, id systemBar, id item) {
+    AMCompactTabState *state = AMCompactState(bar);
+    if (AMCompactActive(bar) && state.systemBar == systemBar &&
+        [state.removedIndices containsIndex:[state.fullItems indexOfObjectIdenticalTo:item]]) { AMAIActionHits++; return YES; }
     UIView *middle = AMActionAITab(bar);
     if (!middle || ![systemBar isKindOfClass:UITabBar.class] ||
         systemBar != AMReadObject(bar, @"systemTabBar")) return NO;
@@ -1280,7 +1301,7 @@ static void AMScanWindow(UIWindow *window) {
     if (!root || !window.isKeyWindow || window.hidden) return;
     if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
     AMRestoreRemovedWidgets();
-    NSArray *keys = @[@"orb", @"aiVoice", @"invite", @"rightTop"];
+    NSArray *keys = @[@"orb", @"aiVoice", @"invite", @"rightTop", @"tabExplore", @"tabTaxi"];
     NSMutableDictionary<NSString *, NSMutableSet<UIView *> *> *hits = [NSMutableDictionary dictionary];
     for (NSString *key in keys) hits[key] = [NSMutableSet set];
     NSSet *ai = AMKnownAIText();
@@ -1331,7 +1352,12 @@ static void AMScanWindow(UIWindow *window) {
         NSString *name = NSStringFromClass(v.class);
         if ([name isEqualToString:@"WINTabBar"]) {
             AMSyncCompactTab(v, window);
-            if (AMCompactActive(v)) compactBars++;
+            if (AMCompactActive(v)) {
+                compactBars++;
+                AMCompactTabState *state = AMCompactState(v);
+                if ([state.removedIndices containsIndex:1]) AMMark(hits, @"tabExplore", state.nativeItems[1]);
+                if ([state.removedIndices containsIndex:3]) AMMark(hits, @"tabTaxi", state.nativeItems[3]);
+            }
             AMDebugRecordTab(v, window);
         }
         for (NSDictionary *rule in eligibleRules) {
@@ -1367,7 +1393,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.4\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.0\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1601,7 +1627,9 @@ static void AMScheduleScan(void) {
         ]},
         @{@"title": @"内置精简", @"items": @[
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的悬浮组件", @"icon":@"eye.slash"},
-            @{@"key": @"aiVoice", @"title": @"移除 AI 长按说话", @"detail": @"17.06.0 优先四项原生布局", @"icon":@"mic.slash"},
+            @{@"key": @"aiVoice", @"title": @"移除 AI 长按说话", @"detail": @"17.06.0 原生底栏自动重排", @"icon":@"mic.slash"},
+            @{@"key": @"tabExplore", @"title": @"移除探索页面入口", @"detail": @"实验功能 · 保留原始页面索引", @"icon":@"safari"},
+            @{@"key": @"tabTaxi", @"title": @"移除打车页面入口", @"detail": @"实验功能 · 保留原始页面索引", @"icon":@"car"},
             @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"仅拦截已确认的推广入口", @"icon":@"gift"},
             @{@"key": @"rightTop", @"title": @"隐藏打车右上角组合入口", @"detail": @"优先移除已确认券/企组合，未知头像不强制移除", @"icon":@"rectangle.topthird.inset.filled"}
         ]},
@@ -1637,7 +1665,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.4.4";
+    title.text = @"极简地图 · 0.5.0";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2035,7 +2063,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.4 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.0 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -2202,7 +2230,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.4.4] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.0] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2228,7 +2256,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.4.4] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.0] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2368,15 +2396,17 @@ static void AMStartEntrypoints(void) {
 %group AM_AICompactLayout
 %hook WINTabBar
 - (id)amap_resolvedButtonFramesForCount:(NSInteger)count {
-    if (count == 5 && AMCompactActive(self)) return %orig(4);
+    if (count == 5 && AMCompactActive(self)) return %orig((NSInteger)AMCompactState(self).visibleItems.count);
     return %orig;
 }
 - (CGRect)amapItemFrameAtIndex:(NSInteger)index totalCount:(NSInteger)count buttonFrames:(id)frames platter:(CGRect)platter {
     if (count == 5 && index >= 0 && index < 5 && AMCompactActive(self)) {
-        if (index == 2) return CGRectZero;
-        NSInteger mapped = index > 2 ? index - 1 : index;
-        id usable = [frames isKindOfClass:NSArray.class] && [frames count] == 4 ? frames : nil;
-        return %orig(mapped, 4, usable, platter);
+        AMCompactTabState *state = AMCompactState(self);
+        if ([state.removedIndices containsIndex:(NSUInteger)index]) return CGRectZero;
+        NSInteger mapped = index - (NSInteger)[state.removedIndices countOfIndexesInRange:NSMakeRange(0, (NSUInteger)index)];
+        NSInteger visibleCount = (NSInteger)state.visibleItems.count;
+        id usable = [frames isKindOfClass:NSArray.class] && [frames count] == (NSUInteger)visibleCount ? frames : nil;
+        return %orig(mapped, visibleCount, usable, platter);
     }
     return %orig;
 }
@@ -2494,8 +2524,7 @@ static void AMSchedulePageRescans(void) {
 - (void)handleDoubleTap:(id)gesture { if (!AMBlockAIGesture(self, gesture)) %orig; }
 - (void)handleEggLongPress:(id)gesture { if (!AMBlockAIGesture(self, gesture)) %orig; }
 - (void)selectItem:(id)item {
-    UIView *middle = AMActionAITab(self);
-    if (middle && middle == item) { AMAIActionHits++; return; }
+    if ([item isKindOfClass:UIView.class] && AMBlockAIItem(item)) return;
     %orig;
 }
 - (void)tabBar:(id)bar didSelectItem:(id)item {
@@ -2686,7 +2715,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.4.4] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.0] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
