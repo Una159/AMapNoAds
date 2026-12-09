@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <substrate.h>
 
 // ============ 日志 ============
@@ -85,9 +86,262 @@ static BOOL AMDefault(NSString *key) {
     return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key isEqualToString:@"floatingEntry"];
 }
 static void AMRefreshEntrypoints(void);
+static void AMScanWindow(UIWindow *window);
+static NSString *AMDiagnosticReport(void);
+static void AMScheduleScan(void);
+static void AMInstallLiveHooks(void);
 
 static BOOL AMFeatureEnabled(NSString *k) {
     return AMGet(@"master", YES) && AMGet(k, AMDefault(k));
+}
+
+// ============ 精确匹配与可逆隐藏（仅主线程） ============
+static NSMapTable<UIView *, NSNumber *> *AMHiddenViews;
+static NSString *AMLastReport;
+static BOOL AMScanQueued;
+
+static id AMReadObject(id object, NSString *name) {
+    if (!object) return nil;
+    SEL sel = NSSelectorFromString(name);
+    Method m = class_getInstanceMethod(object_getClass(object), sel);
+    if (!m || method_getNumberOfArguments(m) != 2) return nil;
+    char type[16] = {};
+    method_getReturnType(m, type, sizeof(type));
+    if (type[0] != '@') return nil;
+    @try { return ((id (*)(id, SEL))objc_msgSend)(object, sel); }
+    @catch (__unused NSException *exception) { return nil; }
+}
+
+static NSString *AMText(id value) {
+    if ([value isKindOfClass:NSAttributedString.class]) value = [(NSAttributedString *)value string];
+    return [value isKindOfClass:NSString.class] ? [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+}
+
+static BOOL AMMatchesText(UIView *view, NSSet<NSString *> *terms) {
+    if ([terms containsObject:AMText(view.accessibilityLabel) ?: @""]) return YES;
+    if ([view isKindOfClass:UILabel.class] && [terms containsObject:AMText(((UILabel *)view).text) ?: @""]) return YES;
+    if ([view isKindOfClass:UIButton.class] && [terms containsObject:AMText(((UIButton *)view).currentTitle) ?: @""]) return YES;
+    if ([NSStringFromClass(view.class) containsString:@"AJXLabel"] &&
+        [terms containsObject:AMText(AMReadObject(view, @"attributedString")) ?: @""]) return YES;
+    if (![NSStringFromClass(view.class) containsString:@"Tab"]) return NO;
+    id model = AMReadObject(view, @"model");
+    return [terms containsObject:AMText(AMReadObject(model, @"title")) ?: @""];
+}
+
+static BOOL AMAIComponent(UIView *view) {
+    if (![NSStringFromClass(view.class) hasPrefix:@"AJX"]) return NO;
+    id element = AMReadObject(view, @"element");
+    id props = AMReadObject(AMReadObject(element, @"propertyModel"), @"attributeProps");
+    if (![props isKindOfClass:NSDictionary.class]) return NO;
+    NSSet *known = [NSSet setWithArray:@[@"qs-ai-default-view-container", @"ai-flow-container-scene-home_qs-region-2026", @"AiAtomScrollButton-item"]];
+    for (NSString *key in @[@"class", @"className", @"id"]) {
+        NSString *value = AMText(props[key]);
+        for (NSString *token in [value componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+            if ([known containsObject:token]) return YES;
+        }
+    }
+    return NO;
+}
+
+static CGRect AMRect(UIView *view, UIWindow *window) {
+    return [view convertRect:view.bounds toView:window];
+}
+
+static BOOL AMUsableRect(CGRect r, UIWindow *window) {
+    return !CGRectIsEmpty(r) && !CGRectIsInfinite(r) && !CGRectIsNull(r) && CGRectIntersectsRect(r, window.bounds);
+}
+
+static BOOL AMHasTabAncestor(UIView *view) {
+    for (UIView *p = view; p; p = p.superview) {
+        NSString *name = NSStringFromClass(p.class);
+        if ([p isKindOfClass:UITabBar.class] || [name containsString:@"TabBar"]) return YES;
+    }
+    return NO;
+}
+
+static BOOL AMBottomAI(UIView *view, UIWindow *window) {
+    CGRect r = AMRect(view, window);
+    CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
+    return AMUsableRect(r, window) && CGRectGetMidY(r) > h * 0.85 &&
+        CGRectGetMidX(r) > w * 0.32 && CGRectGetMidX(r) < w * 0.68 &&
+        CGRectGetWidth(r) <= w * 0.26 && CGRectGetHeight(r) <= 120;
+}
+
+static BOOL AMTopRight(UIView *view, UIWindow *window) {
+    CGRect r = AMRect(view, window);
+    CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
+    return AMUsableRect(r, window) && CGRectGetMinX(r) > w * 0.76 &&
+        CGRectGetMidY(r) < h * 0.3 && CGRectGetWidth(r) <= w * 0.24 &&
+        CGRectGetHeight(r) >= 25 && CGRectGetHeight(r) <= 180;
+}
+
+// 只提升到尺寸相符的单个按钮/卡片。绝不隐藏整个底栏、地图或列表。
+static UIView *AMSmallTarget(UIView *v, UIWindow *window, NSString *feature) {
+    UIView *target = v;
+    CGRect origin = AMRect(v, window);
+    for (UIView *p = v.superview; p && p != window && p != window.rootViewController.viewIfLoaded; p = p.superview) {
+        CGRect r = AMRect(p, window);
+        if (!AMUsableRect(r, window)) break;
+        if ([feature isEqualToString:@"aiVoice"]) {
+            if (!AMBottomAI(p, window)) break;
+        } else {
+            if (CGRectGetWidth(r) > MIN(CGRectGetWidth(window.bounds) * 0.58, MAX(160, CGRectGetWidth(origin) * 2.6)) ||
+                CGRectGetHeight(r) > MIN(150, MAX(100, CGRectGetHeight(origin) * 3.5))) break;
+        }
+        if ([p isKindOfClass:UIScrollView.class] || [p isKindOfClass:UITabBar.class]) break;
+        target = p;
+    }
+    return target;
+}
+
+static void AMMark(NSMutableDictionary<NSString *, NSMutableSet<UIView *> *> *hits, NSString *key, UIView *v) {
+    if (v) [hits[key] addObject:v];
+}
+
+static BOOL AMContainsBothRideLabels(UIView *view) {
+    NSSet *coupon = [NSSet setWithArray:@[@"券", @"优惠券", @"卡券"]];
+    NSSet *enterprise = [NSSet setWithArray:@[@"企", @"企业", @"企业用车"]];
+    BOOL a = NO, b = NO;
+    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:view];
+    for (NSUInteger i = 0; i < pending.count && i < 80; i++) {
+        UIView *v = pending[i];
+        a |= AMMatchesText(v, coupon); b |= AMMatchesText(v, enterprise);
+        if (a && b) return YES;
+        [pending addObjectsFromArray:v.subviews];
+    }
+    return NO;
+}
+
+// 参考的底栏模型保留原有索引，只有可辨认的 AI 项才隐藏。
+static UIView *AMTabModelTarget(UIView *view, UIWindow *window, NSSet<NSString *> *terms) {
+    if (![NSStringFromClass(view.class) isEqualToString:@"WINTabBar"]) return nil;
+    id list = AMReadObject(view, @"tabBarItems");
+    if (![list isKindOfClass:NSArray.class]) list = AMReadObject(view, @"systemItems");
+    if (![list isKindOfClass:NSArray.class] || [list count] != 5) return nil;
+    id middle = list[2];
+    if ([middle isKindOfClass:UIView.class] && [middle window] == window &&
+        AMBottomAI(middle, window) && AMMatchesText(middle, terms)) return middle;
+    NSString *title = AMText(AMReadObject(middle, @"title")) ?: AMText(AMReadObject(AMReadObject(middle, @"model"), @"title"));
+    if (![terms containsObject:title ?: @""]) return nil;
+    for (UIView *child in view.subviews) {
+        if (AMBottomAI(child, window) && CGRectGetHeight(AMRect(child, window)) >= 30 &&
+            CGRectGetWidth(AMRect(child, window)) >= 30) return child;
+    }
+    return nil;
+}
+
+static BOOL AMRideWidgetShape(UIView *v, UIWindow *window) {
+    NSString *name = NSStringFromClass(v.class);
+    if (![name containsString:@"Taxi"] && ![name containsString:@"Ride"]) return NO;
+    CGRect r = AMRect(v, window);
+    if (CGRectGetHeight(r) < 75 || CGRectGetHeight(r) > 140 ||
+        CGRectGetWidth(r) < 25 || CGRectGetWidth(r) > 60) return NO;
+    // Only a compact 3-row private ride/widget control, not map or navigation controls.
+    NSUInteger rows = 0;
+    CGFloat last = -1000;
+    NSMutableArray<NSNumber *> *centers = [NSMutableArray array];
+    for (UIView *child in v.subviews) {
+        CGRect c = AMRect(child, window);
+        if (!child.hidden && child.userInteractionEnabled && CGRectGetHeight(c) >= 20 &&
+            CGRectGetHeight(c) <= 55 && CGRectGetWidth(c) >= 20 &&
+            CGRectGetWidth(c) <= 60 && CGRectContainsRect(CGRectInset(r, -3, -3), c))
+            [centers addObject:@(CGRectGetMidY(c))];
+    }
+    for (NSNumber *center in [centers sortedArrayUsingSelector:@selector(compare:)]) {
+        if (center.doubleValue - last >= 20) { rows++; last = center.doubleValue; }
+    }
+    return rows == 3;
+}
+
+static void AMScanWindow(UIWindow *window) {
+    UIView *root = window.rootViewController.viewIfLoaded;
+    if (!root || !window.isKeyWindow || window.hidden) return;
+    if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
+    NSArray *keys = @[@"orb", @"aiVoice", @"invite", @"rightTop"];
+    NSMutableDictionary<NSString *, NSMutableSet<UIView *> *> *hits = [NSMutableDictionary dictionary];
+    for (NSString *key in keys) hits[key] = [NSMutableSet set];
+    NSSet *ai = [NSSet setWithArray:@[@"长按说话", @"问问AI", @"问问 AI", @"问问AI，发掘更多好去处"]];
+    NSSet *invite = [NSSet setWithArray:@[@"邀请赚现金", @"邀请好友赚现金", @"推荐司机 你赚现金", @"推荐司机你赚现金", @"推荐司机，你赚现金", @"邀请有礼"]];
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithArray:window.subviews];
+    NSUInteger cursor = 0;
+    for (; cursor < pending.count && cursor < 6000; cursor++) {
+        UIView *v = pending[cursor];
+        // 已由本插件隐藏的视图仍参与匹配，宿主主动隐藏的子树则跳过。
+        if ((v.hidden && ![AMHiddenViews objectForKey:v]) || v.alpha < 0.01) continue;
+        [pending addObjectsFromArray:v.subviews];
+        CGRect r = AMRect(v, window);
+        if (!AMUsableRect(r, window)) continue;
+        NSString *name = NSStringFromClass(v.class);
+        if ([name isEqualToString:@"AGenUIAMapOrbView"] || [name isEqualToString:@"AGenUIVideoChatStaticIslandView"])
+            AMMark(hits, @"orb", v);
+        UIView *modelTarget = AMTabModelTarget(v, window, ai);
+        if (modelTarget) AMMark(hits, @"aiVoice", modelTarget);
+        if (AMBottomAI(v, window) && AMMatchesText(v, ai))
+            AMMark(hits, @"aiVoice", AMSmallTarget(v, window, @"aiVoice"));
+        else if (AMAIComponent(v) && CGRectGetMidY(r) > CGRectGetHeight(window.bounds) * 0.5 && CGRectGetWidth(r) <= CGRectGetWidth(window.bounds) * 0.62 && CGRectGetHeight(r) <= 120)
+            AMMark(hits, @"aiVoice", v);
+        else if (AMBottomAI(v, window) && AMHasTabAncestor(v) &&
+                 ([name isEqualToString:@"AGenUIVideoChatGlassButton"] || [name isEqualToString:@"AISkillLiquidGlassButton"]))
+            AMMark(hits, @"aiVoice", v);
+        if (AMMatchesText(v, invite))
+            AMMark(hits, @"invite", AMSmallTarget(v, window, @"invite"));
+        if (AMTopRight(v, window) && CGRectGetHeight(r) > CGRectGetWidth(r) * 1.45 && (AMContainsBothRideLabels(v) || AMRideWidgetShape(v, window)))
+            AMMark(hits, @"rightTop", v);
+        if (candidates.count < 32 && ((AMBottomAI(v, window) && (AMHasTabAncestor(v) || [name containsString:@"AJX"])) ||
+            (AMTopRight(v, window) && ![name hasPrefix:@"_"]))) {
+            NSString *line = [NSString stringWithFormat:@"%@ %.0f,%.0f %.0fx%.0f", name, r.origin.x, r.origin.y, r.size.width, r.size.height];
+            if (![candidates containsObject:line]) [candidates addObject:line];
+        }
+    }
+    // 若扫描触及上限，不据此恢复未扫描到的对象。
+    BOOL complete = cursor == pending.count;
+    NSMutableSet<UIView *> *desired = [NSMutableSet set];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.2.2\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    for (NSString *key in keys) {
+        BOOL enabled = AMFeatureEnabled(key);
+        [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
+        if (enabled) [desired unionSet:hits[key]];
+    }
+    for (UIView *v in AMHiddenViews.keyEnumerator.allObjects) {
+        if (v.window != window) continue;
+        if (![desired containsObject:v] && (complete || !AMGet(@"master", YES))) {
+            v.hidden = NO;
+            [AMHiddenViews removeObjectForKey:v];
+        }
+    }
+    for (UIView *v in desired) {
+        if (!v.hidden) {
+            [AMHiddenViews setObject:@YES forKey:v];
+            v.hidden = YES;
+        }
+    }
+    [report appendString:@"\n候选类/坐标 (无用户文本)\n"];
+    [report appendString:[candidates componentsJoinedByString:@"\n"]];
+    AMLastReport = [report copy];
+}
+
+static void AMHideOrbOnAttach(UIView *view) {
+    if (![NSThread isMainThread] || !view.window || !AMFeatureEnabled(@"orb") || view.hidden) return;
+    if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
+    [AMHiddenViews setObject:@YES forKey:view];
+    view.hidden = YES;
+}
+
+static NSString *AMDiagnosticReport(void) {
+    return AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。";
+}
+
+static void AMScheduleScan(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ AMScheduleScan(); }); return;
+    }
+    if (AMScanQueued) return;
+    AMScanQueued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        AMScanQueued = NO;
+        AMRefreshEntrypoints();
+    });
 }
 
 // ============ 分组设置面板：快照、应用、取消 ============
@@ -112,17 +366,19 @@ static BOOL AMFeatureEnabled(NSString *k) {
                                                                             target:self
                                                                             action:@selector(applyTapped)];
 
+    self.navigationItem.rightBarButtonItems = @[self.navigationItem.rightBarButtonItem, [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain target:self action:@selector(diagnosticTapped)]];
+
     _sections = @[
         @{@"title": @"通用", @"items": @[
             @{@"key": @"master", @"title": @"总开关", @"detail": @"关闭后本插件功能均停用"},
             @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告"},
             @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"关闭后仍可三指长按进入设置；导航时建议关闭"},
         ]},
-        @{@"title": @"首页", @"items": @[
+        @{@"title": @"界面精简", @"items": @[
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"移除右侧「扫街榜 2026」橙色圆标"},
-            @{@"key": @"aiVoice", @"title": @"隐藏 AI 长按说话", @"detail": @"移除底部 AI 语音/聊天入口"},
+            @{@"key": @"aiVoice", @"title": @"隐藏 AI 长按说话", @"detail": @"隐藏全局底栏「长按说话」及匹配的 AI 卡片"},
             @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"移除邀请活动入口/弹窗"},
-            @{@"key": @"rightTop", @"title": @"隐藏右上角组合入口", @"detail": @"头像、券、企；视图目标待真机核实"},
+            @{@"key": @"rightTop", @"title": @"隐藏右上角组合入口", @"detail": @"打车页右上角头像、券、企；待真机验证"},
         ]},
     ];
 
@@ -178,16 +434,22 @@ static BOOL AMFeatureEnabled(NSString *k) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     if (section != 0) return nil;
-    return [NSString stringWithFormat:@"AMapNoAds 0.2.1 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
+    return [NSString stringWithFormat:@"AMapNoAds 0.2.2 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
 }
 
 - (void)applyTapped {
     [_draft enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSNumber *value, BOOL *stop) {
         if (![_initial[key] isEqual:value]) AMSet(key, value.boolValue);
     }];
-    AMRefreshEntrypoints();
-    AMLog(@"设置已应用；已显示的视图可能需要重进页面");
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); AMScheduleScan(); }];
+}
+
+- (void)diagnosticTapped {
+    NSString *report = AMDiagnosticReport();
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"视图匹配诊断" message:report preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { UIPasteboard.generalPasteboard.string = report; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)cancelTapped {
@@ -233,6 +495,7 @@ static void AMPresentSettings(UIWindow *window) {
     if (!top || !top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed ||
         top.presentedViewController || [top isKindOfClass:UIAlertController.class] ||
         [top isKindOfClass:AMSettingsViewController.class]) return;
+    AMScanWindow(window);
     AMSettingsViewController *vc = [[AMSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [top presentViewController:nav animated:YES completion:nil];
@@ -269,6 +532,8 @@ static void AMPresentSettings(UIWindow *window) {
 static void AMInstallOnWindow(UIWindow *win) {
     if (!win || !win.isKeyWindow || win.hidden || win.alpha < 0.01 ||
         win.windowLevel >= UIWindowLevelAlert || !win.rootViewController) return;
+    UIViewController *presenter = AMPresenter(win);
+    if (![presenter isKindOfClass:AMSettingsViewController.class] && ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
     BOOL hasGesture = NO;
     for (UIGestureRecognizer *g in win.gestureRecognizers) {
         if ([g isKindOfClass:AMEntryGesture.class]) { hasGesture = YES; break; }
@@ -281,7 +546,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.2.1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.2.2] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -303,14 +568,15 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.2.1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.2.2] floating entry installed");
     }
-    [win bringSubviewToFront:ball];
+    if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
 
 static void AMRefreshEntrypoints(void) {
     if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ AMRefreshEntrypoints(); }); return; }
     if (!AMHostMatches()) return;
+    AMInstallLiveHooks();
     UIApplication *app = UIApplication.sharedApplication;
     id<UIApplicationDelegate> delegate = app.delegate;
     if ([delegate respondsToSelector:@selector(window)]) AMInstallOnWindow(delegate.window);
@@ -373,78 +639,68 @@ static void AMStartEntrypoints(void) {
 %end
 %end
 
-// ============ 隐藏扫街榜悬浮球（AI orb） ============
+// ============ 只观察相关视图事件；隐藏交由统一匹配器 ============
+@interface AJXLabel : UIView
+@end
+@interface AJXContainerView : UIView
+@end
+@interface WINTabBar : UIView
+@end
+%group AM_AJXLabel
+%hook AJXLabel
+- (void)setAttributedString:(id)value {
+    %orig;
+    AMScheduleScan();
+}
+%end
+%end
+%group AM_AJXContainerView
+%hook AJXContainerView
+- (void)setElement:(id)value {
+    %orig;
+    AMScheduleScan();
+}
+%end
+%end
+%group AM_WINTabBar
+%hook WINTabBar
+- (void)layoutSubviews {
+    %orig;
+    AMScheduleScan();
+}
+%end
+%end
+%group AM_PageEvents
+%hook UIViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    AMScheduleScan();
+}
+%end
+%end
 %group AM_AGenUIAMapOrbView
 %hook AGenUIAMapOrbView
 - (void)didMoveToWindow {
     %orig;
-    if (AMFeatureEnabled(@"orb") && self.window != nil) {
-        AMLog(@"隐藏命中 orb: %@", NSStringFromClass([self class]));
-        self.hidden = YES;
-    }
+    AMHideOrbOnAttach(self);
+    AMScheduleScan();
 }
 %end
 %end
-
 %group AM_AGenUIVideoChatStaticIslandView
 %hook AGenUIVideoChatStaticIslandView
 - (void)didMoveToWindow {
     %orig;
-    if (AMFeatureEnabled(@"orb") && self.window != nil) {
-        AMLog(@"隐藏命中 island: %@", NSStringFromClass([self class]));
-        self.hidden = YES;
-    }
+    AMHideOrbOnAttach(self);
+    AMScheduleScan();
 }
 %end
 %end
-
-// ============ 隐藏 AI 长按说话按钮 ============
-%group AM_AGenUIVideoChatGlassButton
-%hook AGenUIVideoChatGlassButton
-- (void)didMoveToWindow {
-    %orig;
-    if (AMFeatureEnabled(@"aiVoice") && self.window != nil) {
-        AMLog(@"隐藏命中 glassBtn: %@", NSStringFromClass([self class]));
-        self.hidden = YES;
-    }
-}
-%end
-%end
-
-%group AM_AISkillLiquidGlassButton
-%hook AISkillLiquidGlassButton
-- (void)didMoveToWindow {
-    %orig;
-    if (AMFeatureEnabled(@"aiVoice") && self.window != nil) {
-        AMLog(@"隐藏命中 skillBtn: %@", NSStringFromClass([self class]));
-        self.hidden = YES;
-    }
-}
-%end
-%end
-
-// ============ 隐藏右上角头像/券/企组合图标 ============
 %group AM_WINAJXCombinedWidgetView
 %hook WINAJXCombinedWidgetView
 - (void)didMoveToWindow {
     %orig;
-    if (AMFeatureEnabled(@"rightTop") && self.window != nil) {
-        AMLog(@"隐藏命中 rightTop: %@", NSStringFromClass([self class]));
-        self.hidden = YES;
-    }
-}
-%end
-%end
-
-// ============ 隐藏邀请赚现金（让邀请功能“不存在”） ============
-%group AM_AMapInviteCodeManager
-%hook AMapInviteCodeManager
-- (BOOL)isExisted:(id)arg {
-    if (AMFeatureEnabled(@"invite")) {
-        AMLog(@"隐藏命中 invite: isExisted -> NO");
-        return NO;
-    }
-    return %orig;
+    AMScheduleScan();
 }
 %end
 %end
@@ -504,51 +760,53 @@ static void AMOpenSettings(UIViewController *controller) {
 %end
 %end
 
+// 每个类只安装一次：允许宿主稍后加载 AJX/底栏。
+static void AMInstallLiveHooks(void) {
+    static BOOL label, container, tab, page, orb, island, widget;
+    if (!label && AMMethodMatches(NSClassFromString(@"AJXLabel"), @selector(setAttributedString:), 'v', 1)) {
+        label = YES;
+        %init(AM_AJXLabel);
+    }
+    if (!container && AMMethodMatches(NSClassFromString(@"AJXContainerView"), @selector(setElement:), 'v', 1)) {
+        container = YES;
+        %init(AM_AJXContainerView);
+    }
+    if (!tab && [NSClassFromString(@"WINTabBar") isSubclassOfClass:UIView.class]) {
+        tab = YES;
+        %init(AM_WINTabBar);
+    }
+    if (!page) {
+        page = YES;
+        %init(AM_PageEvents);
+    }
+    if (!orb && [NSClassFromString(@"AGenUIAMapOrbView") isSubclassOfClass:UIView.class]) {
+        orb = YES;
+        %init(AM_AGenUIAMapOrbView);
+    }
+    if (!island && [NSClassFromString(@"AGenUIVideoChatStaticIslandView") isSubclassOfClass:UIView.class]) {
+        island = YES;
+        %init(AM_AGenUIVideoChatStaticIslandView);
+    }
+    if (!widget && [NSClassFromString(@"WINAJXCombinedWidgetView") isSubclassOfClass:UIView.class]) {
+        widget = YES;
+        %init(AM_WINAJXCombinedWidgetView);
+    }
+}
+
 %ctor {
-    NSLog(@"[AMapNoAds 0.2.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
-    // 注册入口，不依赖任何私有设置页类，主线程进行宿主和窗口验证。
+    NSLog(@"[AMapNoAds 0.2.2] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
-
     if (AMMethodMatches(NSClassFromString(@"WINSplashScreenPresenter"), @selector(addSplashViewForResource:creative:sessionId:), 'v', 3)) {
         %init(AM_WINSplashScreenPresenter);
     }
     if (AMMethodMatches(NSClassFromString(@"WINSplashView"), @selector(showWithImageData:localPath:creative:), 'v', 3) && AMMethodMatches(NSClassFromString(@"WINSplashView"), @selector(showVideoWithLocalPath:creative:), 'v', 2)) {
         %init(AM_WINSplashView);
     }
-    if ([NSClassFromString(@"AGenUIAMapOrbView") isSubclassOfClass:[UIView class]]) {
-        %init(AM_AGenUIAMapOrbView);
-    }
-    if ([NSClassFromString(@"AGenUIVideoChatStaticIslandView") isSubclassOfClass:[UIView class]]) {
-        %init(AM_AGenUIVideoChatStaticIslandView);
-    }
-    if ([NSClassFromString(@"AGenUIVideoChatGlassButton") isSubclassOfClass:[UIView class]]) {
-        %init(AM_AGenUIVideoChatGlassButton);
-    }
-    if ([NSClassFromString(@"AISkillLiquidGlassButton") isSubclassOfClass:[UIView class]]) {
-        %init(AM_AISkillLiquidGlassButton);
-    }
-    if ([NSClassFromString(@"WINAJXCombinedWidgetView") isSubclassOfClass:[UIView class]]) {
-        %init(AM_WINAJXCombinedWidgetView);
-    }
-    if (AMMethodMatches(NSClassFromString(@"AMapInviteCodeManager"), @selector(isExisted:), 'B', 1)) {
-        %init(AM_AMapInviteCodeManager);
-    }
-    if ([NSClassFromString(@"TASettingViewController") isSubclassOfClass:[UIViewController class]]) {
+    if ([NSClassFromString(@"TASettingViewController") isSubclassOfClass:UIViewController.class]) {
         %init(AM_TASettingViewController);
     }
-    if ([NSClassFromString(@"LTMSettingViewController") isSubclassOfClass:[UIViewController class]]) {
+    if ([NSClassFromString(@"LTMSettingViewController") isSubclassOfClass:UIViewController.class]) {
         %init(AM_LTMSettingViewController);
     }
-
-    // 类存在性检查：诊断用，一眼看出哪些 hook 目标真的存在
-    AMDiagLog([NSString stringWithFormat:@"存在检查 splashPresenter=%d splashView=%d orb=%d island=%d glassBtn=%d skillBtn=%d rightTop=%d invite=%d",
-          NSClassFromString(@"WINSplashScreenPresenter") != NULL,
-          NSClassFromString(@"WINSplashView") != NULL,
-          NSClassFromString(@"AGenUIAMapOrbView") != NULL,
-          NSClassFromString(@"AGenUIVideoChatStaticIslandView") != NULL,
-          NSClassFromString(@"AGenUIVideoChatGlassButton") != NULL,
-          NSClassFromString(@"AISkillLiquidGlassButton") != NULL,
-          NSClassFromString(@"WINAJXCombinedWidgetView") != NULL,
-          NSClassFromString(@"AMapInviteCodeManager") != NULL]);
 }
