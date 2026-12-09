@@ -201,7 +201,7 @@ static NSArray<NSDictionary *> *AMDebugSavedRules(void) {
     return saved;
 }
 static NSArray<NSDictionary *> *AMDebugActiveRules(void) {
-    NSArray *saved = AMDebugSavedRules();
+    NSArray *saved = AMGet(@"customRulesEnabled", NO) ? AMDebugSavedRules() : @[];
     if (!AMDebugPreview) return saved;
     return [saved arrayByAddingObject:AMDebugPreview];
 }
@@ -1393,7 +1393,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.0\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1432,7 +1432,7 @@ static void AMScanWindow(UIWindow *window) {
         }
         [desired addObject:candidate];
         debugApplied++;
-        if ([rule[@"mode"] isEqual:@"detach"] && AMDebugCanDetach(candidate, window))
+        if ([rule[@"mode"] isEqual:@"detach"] && AMDebugCanDetach(candidate, window) && ![rule[@"tab"] isEqual:@4])
             [debugDetach setObject:rule[@"id"] forKey:candidate];
     }
     if (upgrades.count) {
@@ -1482,7 +1482,7 @@ static void AMScanWindow(UIWindow *window) {
         if ([record.feature isEqualToString:@"rightTop"]) removedRight++;
     }
     [report appendFormat:@"\n已移出层级: orb=%lu rightTop=%lu\nAI 原生/系统绘制层匹配: %lu\nAI 已隐藏: %lu，禁用交互: %lu\n", (unsigned long)removedOrb, (unsigned long)removedRight, (unsigned long)nativeAILayers, (unsigned long)hiddenAI, (unsigned long)blockedAI];
-    [report appendFormat:@"AI 四项布局钩子=%d，实际四项底栏=%lu\n", AMAICompactHooks, (unsigned long)compactBars];
+    [report appendFormat:@"原生底栏重排钩子=%d，已重排底栏数=%lu\n", AMAICompactHooks, (unsigned long)compactBars];
     [report appendFormat:@"AI 透明触控隔离层实际接收 %lu 次\n", (unsigned long)AMAIDeadZoneHits];
     [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
@@ -1511,7 +1511,7 @@ static void AMScheduleScan(void) {
     }
     if (AMScanQueued) return;
     AMScanQueued = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         AMScanQueued = NO;
         AMRefreshEntrypoints();
     });
@@ -1621,6 +1621,7 @@ static void AMScheduleScan(void) {
         ]},
         @{@"title": @"通用与外观", @"items": @[
             @{@"key": @"master", @"title": @"总开关", @"detail": @"关闭后本插件功能均停用", @"icon":@"power"},
+            @{@"key": @"customRulesEnabled", @"title": @"启用已保存自定义规则", @"detail": @"恢复模式默认关闭；规则保留，开启后才应用", @"icon":@"shield"},
             @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告", @"icon":@"bolt.slash"},
             @{@"key": @"liquidGlass", @"title": @"液态玻璃", @"detail": @"设置与点选工具栏；旧系统使用模糊材质", @"icon":@"drop"},
             @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"可选备用入口；双指长按始终可打开设置", @"icon":@"hand.tap"}
@@ -1665,7 +1666,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.0";
+    title.text = @"极简地图 · 0.5.1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2063,7 +2064,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.0 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.1 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -2230,7 +2231,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.0] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2256,7 +2257,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.0] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2450,7 +2451,7 @@ static void AMSchedulePageRescans(void) {
 %hook UIView
 - (void)setHidden:(BOOL)hidden {
     %orig;
-    if (!hidden && [NSThread isMainThread] && [AMHiddenViews objectForKey:self] && AMGet(@"master", YES)) AMScheduleScan();
+    // Do not enqueue a full hierarchy scan from setHidden:; AJX may repeatedly rebind visibility.
 }
 %end
 %end
@@ -2715,7 +2716,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.0] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
