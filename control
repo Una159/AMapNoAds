@@ -1,9 +1,9 @@
 Package: com.dylix.amapnoads
 Name: AMapNoAds
-Version: 0.3.1
+Version: 0.4.0
 Architecture: iphoneos-arm64
 Maintainer: Dylix
 Section: Tweaks
 Depends: mobilesubstrate, firmware (>= 15.0)
-Description: 高德地图去广告侧载插件（开屏广告拦截与可选首页定制）
+Description: 高德地图极简化插件（液态玻璃设置与自定义页面精简）
 Author: Una

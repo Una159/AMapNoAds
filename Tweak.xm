@@ -85,7 +85,7 @@ static void AMSet(NSString *k, BOOL val) {
 
 static BOOL AMDefault(NSString *key) {
     // 未真机验证的首页隐藏功能默认关闭。
-    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key isEqualToString:@"floatingEntry"];
+    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key hasPrefix:@"group."] || [key isEqualToString:@"liquidGlass"];
 }
 static void AMRefreshEntrypoints(void);
 static void AMScanWindow(UIWindow *window);
@@ -94,6 +94,70 @@ static void AMScheduleScan(void);
 static void AMInstallLiveHooks(void);
 static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode);
 static void AMBeginBatchProbe(UIWindow *window);
+static void AMBeginCategoryProbe(UIWindow *window, NSString *group);
+
+static NSArray<NSDictionary *> *AMCategories(void) {
+    return @[
+        @{@"title":@"首页", @"items":@[
+            @{@"group":@"group.home.rank", @"title":@"榜单与推荐", @"tab":@0},
+            @{@"group":@"group.home.posts", @"title":@"帖子与瀑布流", @"tab":@0},
+            @{@"group":@"group.home.weather", @"title":@"天气卡片", @"tab":@0},
+            @{@"group":@"group.home.tools", @"title":@"快捷工具", @"tab":@0},
+            @{@"group":@"group.home.orders", @"title":@"订单与路线卡片", @"tab":@0},
+            @{@"group":@"group.home.coupon", @"title":@"优惠券与横幅", @"tab":@0},
+            @{@"group":@"group.home.minimal", @"title":@"自定义首页极简模板", @"tab":@0},
+        ]},
+        @{@"title":@"打车", @"items":@[
+            @{@"group":@"group.ride.banner", @"title":@"优惠活动与横幅", @"tab":@3},
+            @{@"group":@"group.ride.widgets", @"title":@"浮窗及非必要入口", @"tab":@3},
+            @{@"group":@"group.ride.cards", @"title":@"推广卡片与工具", @"tab":@3},
+        ]},
+        @{@"title":@"我的", @"items":@[
+            @{@"group":@"group.mine.footprint", @"title":@"足迹卡片", @"tab":@4},
+            @{@"group":@"group.mine.voice", @"title":@"语音包与车标", @"tab":@4},
+            @{@"group":@"group.mine.services", @"title":@"订单及车辆服务", @"tab":@4},
+            @{@"group":@"group.mine.tasks", @"title":@"达人任务", @"tab":@4},
+            @{@"group":@"group.mine.social", @"title":@"好友动态与活动", @"tab":@4},
+            @{@"group":@"group.mine.feed", @"title":@"猜你喜欢", @"tab":@4},
+        ]}
+    ];
+}
+static NSDictionary *AMCategory(NSString *group) {
+    for (NSDictionary *section in AMCategories())
+        for (NSDictionary *item in section[@"items"])
+            if ([item[@"group"] isEqual:group]) return item;
+    return nil;
+}
+static BOOL AMRuleGroupEnabled(NSDictionary *rule) {
+    NSString *group = rule[@"group"];
+    return !group.length || AMGet(group, YES);
+}
+// 通过系统 UIGlassEffect 工厂动态调用，旧 SDK 也能编译；低版本和辅助功能使用系统材质。
+static UIVisualEffect *AMGlassEffect(void) {
+    if (!UIAccessibilityIsReduceTransparencyEnabled() && AMGet(@"liquidGlass", YES)) {
+        if (@available(iOS 26.0, *)) {
+            Class cls = NSClassFromString(@"UIGlassEffect");
+            SEL selector = NSSelectorFromString(@"effectWithStyle:");
+            if (cls && [cls respondsToSelector:selector]) {
+                @try {
+                    id effect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(cls, selector, 0);
+                    if ([effect isKindOfClass:UIVisualEffect.class]) return effect;
+                } @catch (__unused NSException *e) {}
+            }
+        }
+        return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+    }
+    return nil;
+}
+static UIVisualEffectView *AMGlassSurface(CGRect frame, CGFloat radius) {
+    UIVisualEffectView *view = [[UIVisualEffectView alloc] initWithEffect:AMGlassEffect()];
+    view.frame = frame;
+    view.layer.cornerRadius = radius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.clipsToBounds = YES;
+    if (!view.effect) view.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    return view;
+}
 
 // 调试规则仅保存版本、类名、父级路径及比例坐标，不保存宿主文本。
 static NSString *const AMDebugDefaultsKey = @"AMapNoAds.debug.rules.v1";
@@ -145,7 +209,7 @@ static BOOL AMFeatureEnabled(NSString *k) {
     if (!AMGet(@"master", YES)) return NO;
     if ([k hasPrefix:@"debug:"]) {
         for (NSDictionary *rule in AMDebugActiveRules())
-            if ([rule[@"id"] isEqual:k] && [rule[@"version"] isEqual:AMDebugVersion()]) return YES;
+            if ([rule[@"id"] isEqual:k] && [rule[@"version"] isEqual:AMDebugVersion()] && AMRuleGroupEnabled(rule)) return YES;
         return NO;
     }
     return AMGet(k, AMDefault(k));
@@ -676,6 +740,27 @@ static NSString *AMDebugStoreRule(NSDictionary *rule, UIView *target, BOOL *adde
     }
     return ruleID;
 }
+static void AMDebugAssignGroup(NSString *ruleID, NSString *group) {
+    NSMutableArray *rules = [AMDebugSavedRules() mutableCopy];
+    for (NSUInteger i=0; i<rules.count; i++) {
+        NSDictionary *rule = rules[i];
+        if (![rule[@"id"] isEqual:ruleID]) continue;
+        NSDictionary *category = AMCategory(group);
+        if (group.length && (!category || ![category[@"tab"] isEqual:rule[@"tab"]])) return;
+        NSMutableDictionary *updated = [rule mutableCopy];
+        if (group.length) updated[@"group"] = group;
+        else [updated removeObjectForKey:@"group"];
+        rules[i] = updated;
+        [NSUserDefaults.standardUserDefaults setObject:rules forKey:AMDebugDefaultsKey];
+        break;
+    }
+}
+static NSUInteger AMCategoryRuleCount(NSString *group) {
+    NSUInteger count = 0;
+    for (NSDictionary *rule in AMDebugSavedRules())
+        if ([rule[@"group"] isEqual:group] && [rule[@"version"] isEqual:AMDebugVersion()]) count++;
+    return count;
+}
 static BOOL AMDebugSavePreview(void) {
     if (!AMDebugPreview || !AMDebugStoreRule(AMDebugPreview, AMDebugPreviewTarget, NULL)) return NO;
     AMDebugPreview = nil; AMDebugPreviewTarget = nil;
@@ -1184,6 +1269,7 @@ static void AMScanWindow(UIWindow *window) {
     for (NSDictionary *rule in debugRules) {
         NSString *ruleID = rule[@"id"];
         if (!ruleID.length) continue;
+        if (!AMRuleGroupEnabled(rule)) { debugStates[ruleID] = @"分类已关闭"; continue; }
         if (![rule[@"version"] isEqual:AMDebugVersion()]) { debugStates[ruleID] = @"版本不同"; continue; }
         if ([rule[@"tab"] integerValue] >= 0 && ![rule[@"tab"] isEqual:debugTab]) {
             debugStates[ruleID] = debugTab ? @"其他页面" : @"页面未知";
@@ -1253,7 +1339,7 @@ static void AMScanWindow(UIWindow *window) {
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.3.1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.0\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1378,7 +1464,75 @@ static void AMScheduleScan(void) {
 }
 
 // ============ 分组设置面板：快照、应用、取消 ============
+@interface AMRulesViewController : UITableViewController
+@property(nonatomic, strong) NSArray<NSDictionary *> *rules;
+@end
+@implementation AMRulesViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"已保存规则";
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 68;
+    self.rules = AMDebugSavedRules();
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.rules.count; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return [NSString stringWithFormat:@"%lu 条规则 · 点按分类，左滑恢复", (unsigned long)self.rules.count];
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"rule"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"rule"];
+    NSDictionary *rule = self.rules[indexPath.row];
+    NSString *groupTitle = AMCategory(rule[@"group"])[@"title"];
+    NSArray *pages = @[@"首页", @"探索", @"AI", @"打车", @"我的"];
+    NSInteger tab = [rule[@"tab"] integerValue];
+    NSString *page = tab >=0 && tab < 5 ? pages[tab] : @"未知页面";
+    cell.textLabel.text = [NSString stringWithFormat:@"%@ · %@", page, groupTitle ?: [rule[@"path"] firstObject] ?: @"自定义"];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", [rule[@"scope"] isEqual:@"image"] ? @"图片" : [rule[@"scope"] isEqual:@"block"] ? @"区块" : @"组件", AMDebugRuleStatus[rule[@"id"]] ?: @"待扫描"];
+    cell.detailTextLabel.numberOfLines = 2;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.imageView.image = [UIImage systemImageNamed:@"eye.slash"];
+    cell.imageView.tintColor = UIColor.secondaryLabelColor;
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.row >= self.rules.count) return;
+    NSDictionary *rule = self.rules[indexPath.row];
+    NSString *ruleID = rule[@"id"];
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"归类现有规则" message:@"不会修改原来的定位信息。" preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSDictionary *section in AMCategories()) for (NSDictionary *item in section[@"items"]) {
+        if (![item[@"tab"] isEqual:rule[@"tab"]]) continue;
+        [menu addAction:[UIAlertAction actionWithTitle:item[@"title"] style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            AMDebugAssignGroup(ruleID, item[@"group"]);
+            self.rules = AMDebugSavedRules(); [tableView reloadData]; AMScheduleScan();
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:@"独立规则（不归类）" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        AMDebugAssignGroup(ruleID, nil);
+        self.rules = AMDebugSavedRules(); [tableView reloadData]; AMScheduleScan();
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    menu.popoverPresentationController.sourceView = cell ?: tableView;
+    menu.popoverPresentationController.sourceRect = cell ? cell.bounds : tableView.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
+}
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath { return YES; }
+- (NSString *)tableView:(UITableView *)tableView titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)indexPath { return @"恢复"; }
+- (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (style != UITableViewCellEditingStyleDelete || indexPath.row >= self.rules.count) return;
+    AMDebugRemoveSavedRule(self.rules[indexPath.row][@"id"]);
+    self.rules = AMDebugSavedRules();
+    [tableView reloadData];
+    AMScheduleScan();
+}
+@end
+
 @interface AMSettingsViewController : UITableViewController
+- (void)debugRuleManager;
+- (void)debugMenu;
 @end
 
 @implementation AMSettingsViewController {
@@ -1401,79 +1555,147 @@ static void AMScheduleScan(void) {
 
     self.navigationItem.rightBarButtonItems = @[self.navigationItem.rightBarButtonItem, [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain target:self action:@selector(diagnosticTapped)]];
 
-    _sections = @[
-        @{@"title": @"通用", @"items": @[
-            @{@"key": @"master", @"title": @"总开关", @"detail": @"关闭后本插件功能均停用"},
-            @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告"},
-            @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"关闭后仍可三指长按进入设置；导航时建议关闭"},
+    self.title = @"AMapNoAds";
+    self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 66;
+    NSMutableArray *sections = [NSMutableArray arrayWithArray:@[
+        @{@"title": @"快速操作", @"items": @[
+            @{@"action":@"batch", @"title":@"连续点选精简", @"detail":@"点一下隐藏并保存，支持图片、区块和撤销", @"icon":@"cursorarrow.click.2"},
+            @{@"action":@"rules", @"title":@"管理自定义规则", @"detail":@"查看已保存组件，左滑恢复", @"icon":@"list.bullet.rectangle"},
+            @{@"action":@"debug", @"title":@"诊断与高级调试", @"detail":@"实时预览、日志、恢复全部规则", @"icon":@"wrench.and.screwdriver"}
         ]},
-        @{@"title": @"界面精简", @"items": @[
-            @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的扫街榜悬浮组件，其他版本可逆隐藏"},
-            @{@"key": @"aiVoice", @"title": @"移除 AI 长按说话", @"detail": @"17.06.0 优先四项重排；不兼容时隐藏并拦截触摸"},
-            @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"精确推广模型优先过滤；未知 AJX 入口待定位"},
-            @{@"key": @"rightTop", @"title": @"隐藏右上角组合入口", @"detail": @"优先移除实测券/企组合组件；头像单项待确认"},
+        @{@"title": @"通用与外观", @"items": @[
+            @{@"key": @"master", @"title": @"总开关", @"detail": @"关闭后本插件功能均停用", @"icon":@"power"},
+            @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告", @"icon":@"bolt.slash"},
+            @{@"key": @"liquidGlass", @"title": @"液态玻璃", @"detail": @"设置与点选工具栏；旧系统使用模糊材质", @"icon":@"drop"},
+            @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"可选备用入口；双指长按始终可打开设置", @"icon":@"hand.tap"}
         ]},
-    ];
+        @{@"title": @"内置精简", @"items": @[
+            @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的悬浮组件", @"icon":@"eye.slash"},
+            @{@"key": @"aiVoice", @"title": @"移除 AI 长按说话", @"detail": @"17.06.0 优先四项原生布局", @"icon":@"mic.slash"},
+            @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"仅拦截已确认的推广入口", @"icon":@"gift"},
+            @{@"key": @"rightTop", @"title": @"隐藏打车右上角组合入口", @"detail": @"优先移除已确认券/企组合，未知头像不强制移除", @"icon":@"rectangle.topthird.inset.filled"}
+        ]},
+    ]];
+    [sections addObjectsFromArray:AMCategories()];
+    _sections = [sections copy];
 
     NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
-    for (NSDictionary *section in _sections) {
-        for (NSDictionary *item in section[@"items"]) {
-            NSString *key = item[@"key"];
-            snapshot[key] = @(AMGet(key, AMDefault(key)));
-        }
+    for (NSDictionary *section in _sections) for (NSDictionary *item in section[@"items"]) {
+        NSString *key = item[@"key"] ?: item[@"group"];
+        if (key.length) snapshot[key] = @(AMGet(key, AMDefault(key)));
     }
     _initial = [snapshot copy];
     _draft = [snapshot mutableCopy];
 }
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv {
-    return _sections.count;
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+    CGFloat w = CGRectGetWidth(self.tableView.bounds);
+    if (w < 100) w = CGRectGetWidth(self.view.bounds);
+    if (w < 100) return;
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 98)];
+    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    UIVisualEffectView *glass = AMGlassSurface(CGRectMake(18, 8, w-36, 82), 22);
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [header addSubview:glass];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"map"]];
+    icon.tintColor = UIColor.systemBlueColor;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    icon.frame = CGRectMake(18, 21, 34, 34);
+    [glass.contentView addSubview:icon];
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(65, 12, w-36-77, 29)];
+    title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    title.textColor = UIColor.labelColor;
+    title.text = @"极简地图 · 0.4.0";
+    [glass.contentView addSubview:title];
+    UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
+    detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    detail.textColor = UIColor.secondaryLabelColor;
+    detail.numberOfLines = 2;
+    detail.text = [NSString stringWithFormat:@"高德 %@ · %lu 条自定义规则\n双指长按 0.8 秒打开", AMDebugVersion(), (unsigned long)AMDebugSavedRules().count];
+    [glass.contentView addSubview:detail];
+    self.tableView.tableHeaderView = header;
 }
-
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section {
-    return _sections[section][@"title"];
-}
-
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    return [_sections[section][@"items"] count];
-}
-
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return _sections.count; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)section { return _sections[section][@"title"]; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section { return [_sections[section][@"items"] count]; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    static NSString *cid = @"amcell";
-    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:cid];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    NSDictionary *item = _sections[ip.section][@"items"][ip.row];
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"amcell"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"amcell"];
+    cell.textLabel.text = item[@"title"];
+    cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.textLabel.numberOfLines = 0;
+    NSString *group = item[@"group"], *key = item[@"key"] ?: group;
+    NSUInteger count = group ? AMCategoryRuleCount(group) : 0;
+    cell.detailTextLabel.text = group ? (count ? [NSString stringWithFormat:@"%lu 条定位规则 · 点按可添加", (unsigned long)count] : @"尚未定位 · 点按配置") : item[@"detail"];
+    cell.imageView.image = [UIImage systemImageNamed:item[@"icon"] ?: @"square.dashed"];
+    cell.imageView.tintColor = group ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
+    cell.accessoryView = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    if (key.length && (!group || count)) {
         UISwitch *sw = [[UISwitch alloc] init];
         [sw addTarget:self action:@selector(swChanged:) forControlEvents:UIControlEventValueChanged];
+        sw.tag = ip.section * 1000 + ip.row;
+        sw.on = [_draft[key] boolValue];
+        sw.accessibilityLabel = item[@"title"];
         cell.accessoryView = sw;
+    } else {
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
-    NSDictionary *item = _sections[ip.section][@"items"][ip.row];
-    cell.textLabel.text = item[@"title"];
-    cell.detailTextLabel.text = item[@"detail"];
-    UISwitch *sw = (UISwitch *)cell.accessoryView;
-    sw.tag = ip.section * 1000 + ip.row;
-    sw.on = [_draft[item[@"key"]] boolValue];
+    cell.selectionStyle = (group || item[@"action"]) ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
     return cell;
 }
-
 - (void)swChanged:(UISwitch *)sw {
-    NSInteger section = sw.tag / 1000;
-    NSInteger row = sw.tag % 1000;
+    NSInteger section = sw.tag / 1000, row = sw.tag % 1000;
     if (section < 0 || section >= (NSInteger)_sections.count || row < 0 || row >= (NSInteger)[_sections[section][@"items"] count]) return;
     NSDictionary *item = _sections[section][@"items"][row];
-    _draft[item[@"key"]] = @(sw.on);
+    NSString *key = item[@"key"] ?: item[@"group"];
+    if (key.length) _draft[key] = @(sw.on);
 }
-
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
-    if (section != 0) return nil;
-    return [NSString stringWithFormat:@"AMapNoAds 0.3.1 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
-}
-
-- (void)applyTapped {
+- (void)saveDraft {
     [_draft enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSNumber *value, BOOL *stop) {
         if (![_initial[key] isEqual:value]) AMSet(key, value.boolValue);
     }];
+    _initial = [_draft copy];
+}
+- (void)launchProbeForGroup:(NSString *)group {
+    if (![_draft[@"master"] boolValue]) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"请先开启总开关" message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"返回" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [self saveDraft];
+    if (group.length) AMSet(group, YES);
+    UIWindow *window = self.view.window;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (group.length) AMBeginCategoryProbe(window, group);
+        else AMBeginBatchProbe(window);
+    }];
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    NSDictionary *item = _sections[ip.section][@"items"][ip.row];
+    NSString *action = item[@"action"], *group = item[@"group"];
+    if (group || [action isEqual:@"batch"]) { [self launchProbeForGroup:group]; return; }
+    if ([action isEqual:@"rules"]) { [self debugRuleManager]; return; }
+    if ([action isEqual:@"debug"]) { [self debugMenu]; return; }
+}
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"进入点选时会应用当前设置；其余开关可通过右上角应用或取消。";
+    if (section == 3) return @"以下分类需要在对应页面点选定位后才会出现独立开关，不会盲目移除未知控件。";
+    return nil;
+}
+- (void)applyTapped {
+    [self saveDraft];
     [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); AMScheduleScan(); }];
 }
 
@@ -1497,32 +1719,8 @@ static void AMScheduleScan(void) {
 }
 
 - (void)debugRuleManager {
-    NSArray *rules = AMDebugSavedRules();
-    UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"管理自定义规则"
-        message:@"显示最近一次扫描状态。其他页面的规则不计为失败；点选单条规则可移除。"
-        preferredStyle:UIAlertControllerStyleAlert];
-    for (NSUInteger i = 0; i < rules.count; i++) {
-        NSDictionary *rule = rules[i];
-        NSString *ruleID = rule[@"id"];
-        if (!ruleID.length) continue;
-        NSArray *path = rule[@"path"];
-        NSString *state = AMDebugRuleStatus[ruleID] ?: @"待扫描";
-        NSString *title = [NSString stringWithFormat:@"%lu. %@ 页%@ · %@", (unsigned long)i+1,
-            path.firstObject ?: @"?", rule[@"tab"] ?: @"?", state];
-        [menu addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"移除这条规则？" message:title preferredStyle:UIAlertControllerStyleAlert];
-                [confirm addAction:[UIAlertAction actionWithTitle:@"移除" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
-                    AMDebugRemoveSavedRule(ruleID);
-                    [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); }];
-                }]];
-                [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-                [self presentViewController:confirm animated:YES completion:nil];
-            });
-        }]];
-    }
-    [menu addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:menu animated:YES completion:nil];
+    AMRulesViewController *vc = [[AMRulesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)debugMenu {
@@ -1580,7 +1778,7 @@ static void AMScheduleScan(void) {
 }
 
 - (void)cancelTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); AMScheduleScan(); }];
 }
 
 @end
@@ -1636,13 +1834,15 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
 @property(nonatomic) BOOL batchMode;
 @property(nonatomic) BOOL batchPaused;
 @property(nonatomic) NSUInteger batchScope;
+@property(nonatomic, copy) NSString *categoryGroup;
 @property(nonatomic, strong) NSMutableArray<NSString *> *batchRuleIDs;
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) UIView *toolbar;
 @end
 @implementation AMProbeOverlay
 - (void)batchStatus:(NSString *)message {
-    self.statusLabel.text = [NSString stringWithFormat:@"%@ · 本轮 %lu 项", message, (unsigned long)self.batchRuleIDs.count];
+    NSString *prefix = self.categoryGroup.length ? [NSString stringWithFormat:@"%@ · ", AMCategory(self.categoryGroup)[@"title"] ?: @"分类"] : @"";
+    self.statusLabel.text = [NSString stringWithFormat:@"%@%@ · 本轮 %lu 项", prefix, message, (unsigned long)self.batchRuleIDs.count];
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
@@ -1711,7 +1911,12 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
     }
     if (self.batchMode) {
         if (!AMGet(@"master", YES)) { self.hidden = NO; [self batchStatus:@"请先开启插件总开关"]; return; }
-        if (!AMDebugCurrentTab(window)) { self.hidden = NO; [self batchStatus:@"当前页面无法安全识别"]; return; }
+        NSNumber *tab = AMDebugCurrentTab(window);
+        if (!tab) { self.hidden = NO; [self batchStatus:@"当前页面无法安全识别"]; return; }
+        NSDictionary *category = AMCategory(self.categoryGroup);
+        if (category && ![category[@"tab"] isEqual:tab]) {
+            self.hidden = NO; [self batchStatus:@"请暂停并切换到分类对应页面"]; return;
+        }
         UIView *candidate = nil;
         NSString *scope = self.batchScope == 1 ? @"image" : self.batchScope == 2 ? @"block" : nil;
         if ([scope isEqual:@"image"]) {
@@ -1744,6 +1949,11 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         }
         }
         NSDictionary *rule = candidate ? AMDebugMakeRuleScoped(candidate, window, !scope && AMDebugCanDetach(candidate, window), scope) : nil;
+        if (rule && category) {
+            NSMutableDictionary *categorized = [rule mutableCopy];
+            categorized[@"group"] = self.categoryGroup;
+            rule = categorized;
+        }
         if (!rule) { self.hidden = NO; [self batchStatus:@"此处没有安全的可隐藏组件"]; return; }
         BOOL added = NO;
         NSString *ruleID = AMDebugStoreRule(rule, candidate, &added);
@@ -1799,7 +2009,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.3.1 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.4.0 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -1817,13 +2027,14 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
 }
 @end
 
-static void AMBeginProbe(UIWindow *window, BOOL debugMode, BOOL batchMode) {
+static void AMBeginProbe(UIWindow *window, BOOL debugMode, BOOL batchMode, NSString *categoryGroup) {
     if (!window || !window.isKeyWindow) return;
     for (UIView *view in window.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) return;
     AMProbeOverlay *overlay = [[AMProbeOverlay alloc] initWithFrame:window.bounds];
     overlay.hostWindow = window;
     overlay.debugMode = debugMode;
     overlay.batchMode = batchMode;
+    overlay.categoryGroup = categoryGroup;
     overlay.batchRuleIDs = [NSMutableArray array];
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     overlay.backgroundColor = [UIColor colorWithWhite:0 alpha:0.08];
@@ -1839,18 +2050,23 @@ static void AMBeginProbe(UIWindow *window, BOOL debugMode, BOOL batchMode) {
     if (batchMode) {
         UIView *toolbar = [[UIView alloc] initWithFrame:CGRectMake(12, window.safeAreaInsets.top + 8, CGRectGetWidth(window.bounds)-24, 79)];
         toolbar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        toolbar.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
-        toolbar.layer.cornerRadius = 12;
+        toolbar.backgroundColor = UIColor.clearColor;
+        toolbar.layer.cornerRadius = 22;
+        UIVisualEffectView *material = AMGlassSurface(toolbar.bounds, 22);
+        material.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        material.userInteractionEnabled = NO;
+        [toolbar addSubview:material];
         overlay.toolbar = toolbar;
         overlay.statusLabel = label;
         label.frame = CGRectMake(4, 2, CGRectGetWidth(toolbar.bounds)-8, 35);
         label.backgroundColor = UIColor.clearColor;
+        label.textColor = UIColor.labelColor;
         label.adjustsFontSizeToFitWidth = YES;
         label.minimumScaleFactor = 0.6;
         label.userInteractionEnabled = YES;
         [label addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:overlay action:@selector(moveToolbar:)]];
         [toolbar addSubview:label];
-        [overlay batchStatus:@"点一下立即保存（拖动标题移位）"];
+        [overlay batchStatus:categoryGroup.length ? @"点选该分类组件；暂停可切页" : @"点一下立即保存（拖动标题移位）"];
         NSArray *titles = @[@"完成", @"撤销", @"暂停", @"自动", @"复制日志"];
         SEL actions[] = {@selector(cancelProbe), @selector(undoBatch), @selector(toggleBatch:), @selector(cycleScope:), @selector(copyBatch)};
         CGFloat width = (CGRectGetWidth(toolbar.bounds)-24)/5.0;
@@ -1858,8 +2074,10 @@ static void AMBeginProbe(UIWindow *window, BOOL debugMode, BOOL batchMode) {
             UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
             button.frame = CGRectMake(4+i*(width+4), 39, width, 36);
             button.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-            button.backgroundColor = UIColor.systemBackgroundColor;
-            button.layer.cornerRadius = 7;
+            button.backgroundColor = [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.8];
+            button.layer.cornerRadius = 15;
+            button.layer.cornerCurve = kCACornerCurveContinuous;
+            button.tintColor = UIColor.systemBlueColor;
             [button setTitle:titles[i] forState:UIControlStateNormal];
             button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
             [button addTarget:overlay action:actions[i] forControlEvents:UIControlEventTouchUpInside];
@@ -1882,17 +2100,24 @@ static void AMBeginProbe(UIWindow *window, BOOL debugMode, BOOL batchMode) {
     [window addSubview:overlay];
     if (!batchMode) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [overlay removeFromSuperview]; });
 }
-static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode) { AMBeginProbe(window, debugMode, NO); }
-static void AMBeginBatchProbe(UIWindow *window) { AMBeginProbe(window, YES, YES); }
+static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode) { AMBeginProbe(window, debugMode, NO, nil); }
+static void AMBeginBatchProbe(UIWindow *window) { AMBeginProbe(window, YES, YES, nil); }
+static void AMBeginCategoryProbe(UIWindow *window, NSString *group) { AMBeginProbe(window, YES, YES, group); }
 
 static void AMPresentSettings(UIWindow *window) {
     UIViewController *top = AMPresenter(window);
     if (!top || !top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed ||
         top.presentedViewController || [top isKindOfClass:UIAlertController.class] ||
-        [top isKindOfClass:AMSettingsViewController.class]) return;
+        [top isKindOfClass:AMSettingsViewController.class] || [top isKindOfClass:AMRulesViewController.class]) return;
     AMScanWindow(window);
     AMSettingsViewController *vc = [[AMSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    nav.navigationBar.tintColor = UIColor.systemBlueColor;
+    if (@available(iOS 15.0, *)) {
+        nav.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent largeDetent]];
+        nav.sheetPresentationController.prefersGrabberVisible = YES;
+    }
     [top presentViewController:nav animated:YES completion:nil];
 }
 
@@ -1916,8 +2141,10 @@ static void AMPresentSettings(UIWindow *window) {
 @end
 @implementation AMEntryGesture
 - (void)open:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan && [gesture.view isKindOfClass:UIWindow.class])
-        AMPresentSettings((UIWindow *)gesture.view);
+    if (gesture.state != UIGestureRecognizerStateBegan || ![gesture.view isKindOfClass:UIWindow.class]) return;
+    UIWindow *window = (UIWindow *)gesture.view;
+    for (UIView *view in window.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) return;
+    AMPresentSettings(window);
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
     return YES;
@@ -1935,7 +2162,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         return;
     }
     UIViewController *presenter = AMPresenter(win);
-    if (![presenter isKindOfClass:AMSettingsViewController.class] && ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
+    if (![presenter isKindOfClass:AMSettingsViewController.class] && ![presenter isKindOfClass:AMRulesViewController.class] && ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
     BOOL hasGesture = NO;
     for (UIGestureRecognizer *g in win.gestureRecognizers) {
         if ([g isKindOfClass:AMEntryGesture.class]) { hasGesture = YES; break; }
@@ -1943,34 +2170,39 @@ static void AMInstallOnWindow(UIWindow *win) {
     if (!hasGesture) {
         AMEntryGesture *gesture = [[AMEntryGesture alloc] init];
         [gesture addTarget:gesture action:@selector(open:)];
-        gesture.numberOfTouchesRequired = 3;
-        gesture.minimumPressDuration = 1.0;
+        gesture.numberOfTouchesRequired = 2;
+        gesture.minimumPressDuration = 0.8;
+        gesture.allowableMovement = 10;
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.3.1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.4.0] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
         if ([v isKindOfClass:AMFloatBall.class]) { ball = (AMFloatBall *)v; break; }
     }
-    if (!AMGet(@"floatingEntry", YES)) { [ball removeFromSuperview]; return; }
+    if (!AMGet(@"floatingEntry", AMDefault(@"floatingEntry"))) { [ball removeFromSuperview]; return; }
     if (!ball) {
         CGFloat side = 46;
         CGRect safe = UIEdgeInsetsInsetRect(win.bounds, win.safeAreaInsets);
         ball = [[AMFloatBall alloc] initWithFrame:CGRectMake(MAX(CGRectGetMinX(safe), CGRectGetMaxX(safe)-side-12),
             CGRectGetMinY(safe)+96, side, side)];
         ball.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-        ball.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.84];
+        ball.backgroundColor = UIColor.clearColor;
         ball.layer.cornerRadius = side/2;
+        UIVisualEffectView *surface = AMGlassSurface(ball.bounds, side/2);
+        surface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        surface.userInteractionEnabled = NO;
+        [ball insertSubview:surface atIndex:0];
         ball.titleLabel.font = [UIFont boldSystemFontOfSize:12];
         [ball setTitle:@"插件" forState:UIControlStateNormal];
-        [ball setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [ball setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
         ball.accessibilityLabel = @"AMapNoAds 插件设置";
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.3.1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.4.0] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2387,7 +2619,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.3.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.4.0] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
