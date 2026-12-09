@@ -33,10 +33,18 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
       - name: Build rootless package
         run: make package FINALPACKAGE=1
+      - name: Export standalone dylib for injection
+        run: |
+          dylib="$(find .theos/_ -name 'AMapNoAds.dylib' -type f -print -quit)"
+          test -n "$dylib"
+          mkdir -p output
+          cp "$dylib" output/AMapNoAds.dylib
+          lipo -info output/AMapNoAds.dylib
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
           name: AMapNoAds-rootless
           path: |
             packages/*.deb
+            output/AMapNoAds.dylib
           if-no-files-found: error

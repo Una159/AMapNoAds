@@ -4,7 +4,7 @@
 #import <substrate.h>
 
 // ============ 日志 ============
-static BOOL const kLogEnabled = NO;      // 观察日志：真机排查时改 NO
+static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
 #define AMLog(fmt, ...) do { if (kLogEnabled) NSLog(@"[AMapNoAds] " fmt, ##__VA_ARGS__); } while (0)
 
 // 仅在调试日志启用时记录诊断；避免导航期间自动弹窗或写入文件。
@@ -82,8 +82,10 @@ static void AMSet(NSString *k, BOOL val) {
 
 static BOOL AMDefault(NSString *key) {
     // 未真机验证的首页隐藏功能默认关闭。
-    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"];
+    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key isEqualToString:@"floatingEntry"];
 }
+static void AMRefreshEntrypoints(void);
+
 static BOOL AMFeatureEnabled(NSString *k) {
     return AMGet(@"master", YES) && AMGet(k, AMDefault(k));
 }
@@ -114,7 +116,7 @@ static BOOL AMFeatureEnabled(NSString *k) {
         @{@"title": @"通用", @"items": @[
             @{@"key": @"master", @"title": @"总开关", @"detail": @"关闭后本插件功能均停用"},
             @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告"},
-            @{@"key": @"floatingEntry", @"title": @"实验性悬浮入口", @"detail": @"重启应用后生效；导航时建议关闭"},
+            @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"关闭后仍可三指长按进入设置；导航时建议关闭"},
         ]},
         @{@"title": @"首页", @"items": @[
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"移除右侧「扫街榜 2026」橙色圆标"},
@@ -174,10 +176,16 @@ static BOOL AMFeatureEnabled(NSString *k) {
     _draft[item[@"key"]] = @(sw.on);
 }
 
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
+    if (section != 0) return nil;
+    return [NSString stringWithFormat:@"AMapNoAds 0.2.1 · 已加载\n宿主：%@\n三指长按约 1 秒可打开设置。", NSBundle.mainBundle.bundleIdentifier ?: @"未知"];
+}
+
 - (void)applyTapped {
     [_draft enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSNumber *value, BOOL *stop) {
         if (![_initial[key] isEqual:value]) AMSet(key, value.boolValue);
     }];
+    AMRefreshEntrypoints();
     AMLog(@"设置已应用；已显示的视图可能需要重进页面");
     [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -188,78 +196,149 @@ static BOOL AMFeatureEnabled(NSString *k) {
 
 @end
 
-// ============ 全局悬浮球入口 ============
-@interface AMFloatBall : UIButton
-+ (void)install;
-+ (void)tryInstallAfter:(NSTimeInterval)delay retry:(int)retry;
-@end
-
-@implementation AMFloatBall
-
-+ (void)install {
-    if (AMGet(@"floatingEntry", NO)) [self tryInstallAfter:1.0 retry:0];
+// ============ 不依赖私有设置页类的入口 ============
+static BOOL AMHostMatches(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *identifier = bundle.bundleIdentifier ?: @"";
+    NSString *original = @"com.autonavi.amap";
+    if ([identifier isEqualToString:original] ||
+        [identifier hasPrefix:[original stringByAppendingString:@"."]] ||
+        [identifier hasSuffix:[@"." stringByAppendingString:original]]) return YES;
+    // IPA 重签名可能改变 Bundle ID；只在高德的明确宿主标记匹配时继续。
+    NSString *display = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+    NSString *name = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
+    if ([display isEqualToString:@"高德地图"] || [name isEqualToString:@"高德地图"]) return YES;
+    return NSClassFromString(@"WINSplashScreenPresenter") &&
+           (NSClassFromString(@"WINSplashView") || NSClassFromString(@"TASettingViewController") || NSClassFromString(@"LTMSettingViewController"));
 }
 
-+ (void)tryInstallAfter:(NSTimeInterval)delay retry:(int)retry {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UIWindow *win = nil;
-        // iOS 13+ UIScene：优先从 connectedScenes 遍历（高德 17 是多 scene 应用）
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]] && scene.activationState == UISceneActivationStateForegroundActive) {
-                for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                    if (w.isKeyWindow) { win = w; break; }
-                }
-                if (win) break;
-            }
-        }
-        // 兜底：老 API
-        if (!win) {
-            AMLog(@"悬浮球等待窗口（重试 %d）", retry);
-            AMDiagLog([NSString stringWithFormat:@"[ball] 无 keyWindow，重试 %d", retry]);
-            if (retry < 10) {
-                [self tryInstallAfter:1.0 retry:retry + 1];
-            }
-            return;
-        }
-        for (UIView *v in win.subviews) {
-            if ([v isKindOfClass:[AMFloatBall class]]) return; // 已安装
-        }
-        CGFloat side = 44;
-        AMFloatBall *ball = [[AMFloatBall alloc] initWithFrame:CGRectMake(win.bounds.size.width - side - 12, 180, side, side)];
-        ball.backgroundColor = [UIColor colorWithWhite:0.15 alpha:0.8];
-        ball.layer.cornerRadius = side / 2;
-        ball.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-        [ball setTitle:@"插件" forState:UIControlStateNormal];
-        [ball setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)];
-        [ball addGestureRecognizer:pan];
-        [win addSubview:ball];
-        [win bringSubviewToFront:ball];
-        AMLog(@"悬浮球已安装");
-        AMDiagLog(@"[ball] 悬浮球已安装");
-    });
+static UIViewController *AMPresenter(UIWindow *window) {
+    UIViewController *top = window.rootViewController;
+    while (top) {
+        UIViewController *next = nil;
+        if (top.presentedViewController && !top.presentedViewController.isBeingDismissed)
+            next = top.presentedViewController;
+        else if ([top isKindOfClass:UINavigationController.class])
+            next = ((UINavigationController *)top).visibleViewController;
+        else if ([top isKindOfClass:UITabBarController.class])
+            next = ((UITabBarController *)top).selectedViewController;
+        if (!next || next == top) break;
+        top = next;
+    }
+    return top;
 }
 
-- (void)tap {
-    AMSettingsViewController *vc = [[AMSettingsViewController alloc] initWithStyle:UITableViewStyleGrouped];
+static void AMPresentSettings(UIWindow *window) {
+    UIViewController *top = AMPresenter(window);
+    if (!top || !top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed ||
+        top.presentedViewController || [top isKindOfClass:UIAlertController.class] ||
+        [top isKindOfClass:AMSettingsViewController.class]) return;
+    AMSettingsViewController *vc = [[AMSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    UIViewController *top = self.window.rootViewController;
-    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
-    if (top && !top.isBeingPresented && ![top isKindOfClass:[UIAlertController class]] && !([top isKindOfClass:[UINavigationController class]] && [((UINavigationController *)top).topViewController isKindOfClass:[AMSettingsViewController class]])) [top presentViewController:nav animated:YES completion:nil];
+    [top presentViewController:nav animated:YES completion:nil];
 }
 
+@interface AMFloatBall : UIButton
+@end
+@implementation AMFloatBall
+- (void)tap { AMPresentSettings(self.window); }
 - (void)pan:(UIPanGestureRecognizer *)g {
     UIView *v = g.view;
+    if (!v.superview) return;
     CGPoint t = [g translationInView:v.superview];
     CGRect bounds = UIEdgeInsetsInsetRect(v.superview.bounds, v.superview.safeAreaInsets);
-    CGFloat halfW = CGRectGetWidth(v.bounds) / 2, halfH = CGRectGetHeight(v.bounds) / 2;
-    v.center = CGPointMake(MAX(CGRectGetMinX(bounds)+halfW, MIN(CGRectGetMaxX(bounds)-halfW, v.center.x+t.x)), MAX(CGRectGetMinY(bounds)+halfH, MIN(CGRectGetMaxY(bounds)-halfH, v.center.y+t.y)));
+    CGFloat halfW = CGRectGetWidth(v.bounds)/2, halfH = CGRectGetHeight(v.bounds)/2;
+    v.center = CGPointMake(MAX(CGRectGetMinX(bounds)+halfW, MIN(CGRectGetMaxX(bounds)-halfW, v.center.x+t.x)),
+                           MAX(CGRectGetMinY(bounds)+halfH, MIN(CGRectGetMaxY(bounds)-halfH, v.center.y+t.y)));
     [g setTranslation:CGPointZero inView:v.superview];
 }
-
-
 @end
+
+@interface AMEntryGesture : UILongPressGestureRecognizer <UIGestureRecognizerDelegate>
+@end
+@implementation AMEntryGesture
+- (void)open:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan && [gesture.view isKindOfClass:UIWindow.class])
+        AMPresentSettings((UIWindow *)gesture.view);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+@end
+
+static void AMInstallOnWindow(UIWindow *win) {
+    if (!win || !win.isKeyWindow || win.hidden || win.alpha < 0.01 ||
+        win.windowLevel >= UIWindowLevelAlert || !win.rootViewController) return;
+    BOOL hasGesture = NO;
+    for (UIGestureRecognizer *g in win.gestureRecognizers) {
+        if ([g isKindOfClass:AMEntryGesture.class]) { hasGesture = YES; break; }
+    }
+    if (!hasGesture) {
+        AMEntryGesture *gesture = [[AMEntryGesture alloc] init];
+        [gesture addTarget:gesture action:@selector(open:)];
+        gesture.numberOfTouchesRequired = 3;
+        gesture.minimumPressDuration = 1.0;
+        gesture.cancelsTouchesInView = NO;
+        gesture.delegate = gesture;
+        [win addGestureRecognizer:gesture];
+        NSLog(@"[AMapNoAds 0.2.1] settings gesture installed");
+    }
+    AMFloatBall *ball = nil;
+    for (UIView *v in win.subviews) {
+        if ([v isKindOfClass:AMFloatBall.class]) { ball = (AMFloatBall *)v; break; }
+    }
+    if (!AMGet(@"floatingEntry", YES)) { [ball removeFromSuperview]; return; }
+    if (!ball) {
+        CGFloat side = 46;
+        CGRect safe = UIEdgeInsetsInsetRect(win.bounds, win.safeAreaInsets);
+        ball = [[AMFloatBall alloc] initWithFrame:CGRectMake(MAX(CGRectGetMinX(safe), CGRectGetMaxX(safe)-side-12),
+            CGRectGetMinY(safe)+96, side, side)];
+        ball.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+        ball.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.84];
+        ball.layer.cornerRadius = side/2;
+        ball.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+        [ball setTitle:@"插件" forState:UIControlStateNormal];
+        [ball setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        ball.accessibilityLabel = @"AMapNoAds 插件设置";
+        [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
+        [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
+        [win addSubview:ball];
+        NSLog(@"[AMapNoAds 0.2.1] floating entry installed");
+    }
+    [win bringSubviewToFront:ball];
+}
+
+static void AMRefreshEntrypoints(void) {
+    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ AMRefreshEntrypoints(); }); return; }
+    if (!AMHostMatches()) return;
+    UIApplication *app = UIApplication.sharedApplication;
+    id<UIApplicationDelegate> delegate = app.delegate;
+    if ([delegate respondsToSelector:@selector(window)]) AMInstallOnWindow(delegate.window);
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] ||
+            (scene.activationState != UISceneActivationStateForegroundActive &&
+             scene.activationState != UISceneActivationStateForegroundInactive)) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) AMInstallOnWindow(window);
+    }
+}
+
+static void AMStartEntrypoints(void) {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationDidFinishLaunchingNotification,
+                                     UIApplicationDidBecomeActiveNotification,
+                                     UISceneDidActivateNotification,
+                                     UIWindowDidBecomeKeyNotification]) {
+        [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if (AMHostMatches() && [note.object isKindOfClass:UIWindow.class]) AMInstallOnWindow((UIWindow *)note.object);
+            AMRefreshEntrypoints();
+        }];
+    }
+    // 冷启动或覆盖注入时窗口可能还未建立；有限次重试，并由生命周期通知继续维护。
+    for (NSNumber *delay in @[@0, @0.5, @1, @2, @4, @8, @15]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue*NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ AMRefreshEntrypoints(); });
+    }
+}
 
 // ============ 去开屏广告 ============
 // 主拦截点：presenter 把开屏视图加到窗口前拦下（最干净）。
@@ -401,7 +480,7 @@ static void AMOpenSettings(UIViewController *controller) {
 
 %group AM_TASettingViewController
 %hook TASettingViewController
-- (void)viewDidLoad {
+- (void)viewWillAppear:(BOOL)animated {
     %orig;
     AMInstallSettingsButton(self);
 }
@@ -414,7 +493,7 @@ static void AMOpenSettings(UIViewController *controller) {
 
 %group AM_LTMSettingViewController
 %hook LTMSettingViewController
-- (void)viewDidLoad {
+- (void)viewWillAppear:(BOOL)animated {
     %orig;
     AMInstallSettingsButton(self);
 }
@@ -426,10 +505,10 @@ static void AMOpenSettings(UIViewController *controller) {
 %end
 
 %ctor {
-    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.autonavi.amap"]) return;
-    AMDiagLog(@"[%ctor] 已执行");
-    // 先挂悬浮球入口，不依赖 hook 初始化是否成功
-    [AMFloatBall install];
+    NSLog(@"[AMapNoAds 0.2.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    // 注册入口，不依赖任何私有设置页类，主线程进行宿主和窗口验证。
+    dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
+    if (!AMHostMatches()) return;
 
     if (AMMethodMatches(NSClassFromString(@"WINSplashScreenPresenter"), @selector(addSplashViewForResource:creative:sessionId:), 'v', 3)) {
         %init(AM_WINSplashScreenPresenter);
