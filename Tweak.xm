@@ -1612,7 +1612,7 @@ static void AMApplyCollectionCollapseGroups(NSDictionary<NSValue *, NSDictionary
 // Only the confirmed homepage collection on 17.06.0 is eligible. Coordinates
 // identify the initial pair, never individual recycled cells after anchoring.
 static NSString *AMHomeFoldDiagnosis;
-static NSUInteger AMDiagEntryInstalls, AMDiagTwoFingerBegins, AMDiagEntryProbeBlocks;
+static NSUInteger AMDiagEntryInstalls, AMDiagTwoFingerBegins, AMDiagEntryProbeExits;
 static NSString *AMDiagLastSettingsAttempt;
 
 static void AMUpdateHomeFeedFold(UIWindow *window, NSNumber *tab, NSArray<UICollectionView *> *candidates) {
@@ -1867,7 +1867,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc4\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc5\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         if (AMRetiredBuiltIn(key)) continue;
         BOOL enabled = AMFeatureEnabled(key);
@@ -2058,10 +2058,10 @@ static void AMHideOrbOnAttach(UIView *view) {
 }
 
 static NSString *AMDiagnosticReport(void) {
-    return [NSString stringWithFormat:@"%@\n\n双指入口（本次启动）：安装 %lu 次，识别 %lu 次，点选模式拦下 %lu 次；最近一次：%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
+    return [NSString stringWithFormat:@"%@\n\n双指入口（本次启动）：安装 %lu 次，识别 %lu 次，从点选返回 %lu 次；最近一次：%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
         AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。",
         (unsigned long)AMDiagEntryInstalls, (unsigned long)AMDiagTwoFingerBegins,
-        (unsigned long)AMDiagEntryProbeBlocks, AMDiagLastSettingsAttempt ?: @"未触发",
+        (unsigned long)AMDiagEntryProbeExits, AMDiagLastSettingsAttempt ?: @"未触发",
         AMDiagLatest ?: @"尚未采样。", AMDiagPreviousSession ?: @"无"];
 }
 
@@ -2225,7 +2225,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.7-rc4";
+    title.text = @"极简地图 · 0.5.7-rc5";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2638,7 +2638,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc4 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc5 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2737,15 +2737,34 @@ static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode) { AMBeginProbe(
 static void AMBeginBatchProbe(UIWindow *window) { AMBeginProbe(window, YES, YES, nil); }
 static void AMBeginCategoryProbe(UIWindow *window, NSString *group) { AMBeginProbe(window, YES, YES, group); }
 
-static void AMPresentSettings(UIWindow *window) {
+static void AMPresentSettings(UIWindow *window, BOOL mayRetry) {
     UIViewController *top = AMPresenter(window);
-    if (!top || !top.viewIfLoaded.window) { AMDiagLastSettingsAttempt=@"没有可用页面"; return; }
-    if (top.isBeingPresented || top.isBeingDismissed || top.presentedViewController) {
-        AMDiagLastSettingsAttempt=@"页面正在切换或已弹出其他页面"; return;
+    if (!top || top.viewIfLoaded.window != window || window.hidden || window.alpha < 0.01) {
+        AMDiagLastSettingsAttempt=@"没有可用页面"; return;
     }
     if ([top isKindOfClass:UIAlertController.class]) { AMDiagLastSettingsAttempt=@"系统弹窗正在显示"; return; }
+    if (top.isBeingPresented || top.isBeingDismissed || top.presentedViewController ||
+        top.transitionCoordinator.isAnimated) {
+        AMDiagLastSettingsAttempt=@"页面正在切换";
+        if (mayRetry) {
+            __weak UIWindow *weakWindow=window;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 280 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                UIWindow *liveWindow=weakWindow;
+                if (liveWindow && (!liveWindow.windowScene ||
+                    liveWindow.windowScene.activationState==UISceneActivationStateForegroundActive))
+                    AMPresentSettings(liveWindow, NO);
+            });
+        }
+        return;
+    }
     if ([top isKindOfClass:AMSettingsViewController.class] || [top isKindOfClass:AMRulesViewController.class]) {
         AMDiagLastSettingsAttempt=@"已在插件设置内"; return;
+    }
+    for (UIView *view in window.subviews) {
+        if ([view isKindOfClass:AMProbeOverlay.class]) {
+            [view removeFromSuperview];
+            AMDiagEntryProbeExits++;
+        }
     }
     AMDiagLastSettingsAttempt=@"已请求打开设置";
     AMScanWindow(window);
@@ -2767,38 +2786,23 @@ static void AMPresentSettings(UIWindow *window) {
     if (gesture.state != UIGestureRecognizerStateBegan || ![gesture.view isKindOfClass:UIWindow.class]) return;
     UIWindow *window = (UIWindow *)gesture.view;
     AMDiagTwoFingerBegins++;
-    for (UIView *view in window.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) {
-        AMDiagEntryProbeBlocks++;
-        AMDiagLastSettingsAttempt=@"点选模式正在使用";
-        return;
-    }
-    AMPresentSettings(window);
+    AMPresentSettings(window, YES);
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
     return YES;
 }
 @end
 
-static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
+static BOOL AMEntryWindowEligible(UIWindow *win) {
     if (!win || win.hidden || win.alpha < 0.01 || !win.rootViewController ||
-        (!win.isKeyWindow && win.windowLevel != UIWindowLevelNormal) ||
-        win.windowLevel >= UIWindowLevelAlert) return;
-    if (win.windowScene && win.windowScene.activationState != UISceneActivationStateForegroundActive &&
-        win.windowScene.activationState != UISceneActivationStateForegroundInactive) return;
-    scan = scan && win.isKeyWindow;
-    for (UIView *view in win.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) {
-        if (((AMProbeOverlay *)view).batchMode) {
-            if (scan) AMScanWindow(win);
-            if (win.subviews.lastObject != view) [win bringSubviewToFront:view];
-        }
-        return;
-    }
-    if (scan) {
-        UIViewController *presenter = AMPresenter(win);
-        if (![presenter isKindOfClass:AMSettingsViewController.class] &&
-            ![presenter isKindOfClass:AMRulesViewController.class] &&
-            ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
-    }
+        win.windowLevel >= UIWindowLevelAlert) return NO;
+    return !win.windowScene || win.windowScene.activationState == UISceneActivationStateForegroundActive ||
+        win.windowScene.activationState == UISceneActivationStateForegroundInactive;
+}
+
+// May run just before the first touch is delivered; never scans or rearranges views.
+static void AMEnsureEntryGesture(UIWindow *win) {
+    if (!AMEntryWindowEligible(win)) return;
     BOOL hasGesture = NO;
     for (UIGestureRecognizer *g in win.gestureRecognizers) {
         if ([g isKindOfClass:AMEntryGesture.class]) { hasGesture = YES; break; }
@@ -2813,7 +2817,26 @@ static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
         AMDiagEntryInstalls++;
-        NSLog(@"[AMapNoAds 0.5.7-rc4] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.7-rc5] settings gesture installed");
+    }
+}
+
+static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
+    if (!AMEntryWindowEligible(win)) return;
+    AMEnsureEntryGesture(win);
+    scan = scan && win.isKeyWindow;
+    for (UIView *view in win.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) {
+        if (((AMProbeOverlay *)view).batchMode) {
+            if (scan) AMScanWindow(win);
+            if (win.subviews.lastObject != view) [win bringSubviewToFront:view];
+        }
+        return;
+    }
+    if (scan) {
+        UIViewController *presenter = AMPresenter(win);
+        if (![presenter isKindOfClass:AMSettingsViewController.class] &&
+            ![presenter isKindOfClass:AMRulesViewController.class] &&
+            ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
     }
 }
 
@@ -3039,6 +3062,14 @@ static void AMSchedulePageRescans(void) {
 %group AM_TouchEvents
 %hook UIWindow
 - (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches && [NSThread isMainThread]) {
+        for (UITouch *finger in event.allTouches) {
+            if (finger.window == self && finger.phase == UITouchPhaseBegan) {
+                AMEnsureEntryGesture(self);
+                break;
+            }
+        }
+    }
     %orig;
     if (event.type != UIEventTypeTouches || !self.isKeyWindow) return;
     for (UITouch *finger in event.allTouches) {
@@ -3297,7 +3328,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.7-rc4] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.7-rc5] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();

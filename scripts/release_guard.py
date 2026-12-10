@@ -74,7 +74,7 @@ require('[tab isEqual:@0]' in home_fold and '17.06.0' in home_fold
         and 'start=second;' in home_fold,
         "home feed fold lost its confirmed homepage/second-card boundary")
 require("scan = scan && win.isKeyWindow;" in install_window
-        and "win.windowLevel >= UIWindowLevelAlert" in install_window,
+        and "win.windowLevel >= UIWindowLevelAlert" in (function_body("AMEntryWindowEligible") or ""),
         "global entry must not scan background windows or cover alert windows")
 retired = function_body("AMRetiredBuiltIn") or ""
 feature = function_body("AMFeatureEnabled") or ""
@@ -90,8 +90,13 @@ require('#import "AMNDiag.h"' not in SOURCE,
         "diagnostic report should not depend on an external AMNDiag header")
 
 require("AMFloatBall" not in SOURCE and "floatingEntry" not in SOURCE
-        and "gesture.numberOfTouchesRequired = 2;" in install_window,
+        and "gesture.numberOfTouchesRequired = 2;" in (function_body("AMEnsureEntryGesture") or ""),
         "floating shortcut must stay removed without dropping two-finger entry")
+
+entry_gesture = function_body("AMEnsureEntryGesture") or ""
+require("AMScanWindow(" not in entry_gesture and "AMInstallOnWindowWithScan(" not in entry_gesture
+        and "finger.phase == UITouchPhaseBegan" in SOURCE and "AMEnsureEntryGesture(self)" in SOURCE,
+        "first-touch entry repair must stay lightweight")
 
 # Guard against accidental return to aggressive periodic scanning.
 require("NSTimer scheduledTimerWithTimeInterval:0." not in SOURCE,
