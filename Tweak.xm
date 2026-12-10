@@ -2690,18 +2690,22 @@ static void AMPresentSettings(UIWindow *window) {
 }
 @end
 
-static void AMInstallOnWindow(UIWindow *win) {
+static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
     if (!win || !win.isKeyWindow || win.hidden || win.alpha < 0.01 ||
         win.windowLevel >= UIWindowLevelAlert || !win.rootViewController) return;
     for (UIView *view in win.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) {
         if (((AMProbeOverlay *)view).batchMode) {
-            AMScanWindow(win);
+            if (scan) AMScanWindow(win);
             if (win.subviews.lastObject != view) [win bringSubviewToFront:view];
         }
         return;
     }
-    UIViewController *presenter = AMPresenter(win);
-    if (![presenter isKindOfClass:AMSettingsViewController.class] && ![presenter isKindOfClass:AMRulesViewController.class] && ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
+    if (scan) {
+        UIViewController *presenter = AMPresenter(win);
+        if (![presenter isKindOfClass:AMSettingsViewController.class] &&
+            ![presenter isKindOfClass:AMRulesViewController.class] &&
+            ![presenter isKindOfClass:UIAlertController.class]) AMScanWindow(win);
+    }
     BOOL hasGesture = NO;
     for (UIGestureRecognizer *g in win.gestureRecognizers) {
         if ([g isKindOfClass:AMEntryGesture.class]) { hasGesture = YES; break; }
@@ -2746,19 +2750,35 @@ static void AMInstallOnWindow(UIWindow *win) {
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
 
-static void AMRefreshEntrypoints(void) {
-    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ AMRefreshEntrypoints(); }); return; }
+static void AMInstallOnWindow(UIWindow *win) {
+    AMInstallOnWindowWithScan(win, YES);
+}
+
+static void AMRefreshEntryWindows(BOOL scan) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ AMRefreshEntryWindows(scan); });
+        return;
+    }
     if (!AMHostMatches()) return;
-    AMInstallLiveHooks();
+    if (scan) AMInstallLiveHooks();
     UIApplication *app = UIApplication.sharedApplication;
     id<UIApplicationDelegate> delegate = app.delegate;
-    if ([delegate respondsToSelector:@selector(window)]) AMInstallOnWindow(delegate.window);
+    if ([delegate respondsToSelector:@selector(window)]) AMInstallOnWindowWithScan(delegate.window, scan);
     for (UIScene *scene in app.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class] ||
             (scene.activationState != UISceneActivationStateForegroundActive &&
              scene.activationState != UISceneActivationStateForegroundInactive)) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) AMInstallOnWindow(window);
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) AMInstallOnWindowWithScan(window, scan);
     }
+}
+
+static void AMRefreshEntrypoints(void) {
+    AMRefreshEntryWindows(YES);
+}
+
+// Entry repair does not run the view scan, even in batch probe mode.
+static void AMRefreshEntryGesturesOnly(void) {
+    AMRefreshEntryWindows(NO);
 }
 
 static void AMStartEntrypoints(void) {
@@ -2922,8 +2942,15 @@ static NSUInteger AMPageScanGeneration;
 static void AMSchedulePageRescans(void) {
     if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ AMSchedulePageRescans(); }); return; }
     AMScheduleScan();
-    if (!AMGet(@"master", YES) || !AMDebugActiveRules().count) return;
     NSUInteger generation = ++AMPageScanGeneration;
+    if (!AMGet(@"master", YES)) return;
+    if (!AMDebugActiveRules().count) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (generation == AMPageScanGeneration && AMGet(@"master", YES) && !AMDebugActiveRules().count)
+                AMRefreshEntryGesturesOnly();
+        });
+        return;
+    }
     for (NSNumber *delay in @[@0.15, @0.75, @1.6]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (generation == AMPageScanGeneration && AMGet(@"master", YES)) AMRefreshEntrypoints();
