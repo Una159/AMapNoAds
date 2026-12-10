@@ -217,6 +217,7 @@ static BOOL AMFeatureEnabled(NSString *k) {
 
 // ============ 精确匹配与可逆隐藏（仅主线程） ============
 static NSMapTable<UIView *, NSDictionary *> *AMHiddenViews;
+static NSUInteger AMDiagHiddenReopens, AMDiagRestores, AMDiagSuppressed;
 // 保存原始视图属性，仅恢复本插件改过的控件。
 static void AMSuppressView(UIView *view) {
     if (!view) return;
@@ -230,13 +231,14 @@ static void AMSuppressView(UIView *view) {
     if (view.userInteractionEnabled) view.userInteractionEnabled = NO;
     if (!view.accessibilityElementsHidden) view.accessibilityElementsHidden = YES;
     if (view.isAccessibilityElement) view.isAccessibilityElement = NO;
-    if (!view.hidden) view.hidden = YES;
+    if (!view.hidden) { AMDiagSuppressed++; view.hidden = YES; }
 }
 
 static void AMRestoreView(UIView *view) {
     NSDictionary *state = [AMHiddenViews objectForKey:view];
     if (!state) return;
     [AMHiddenViews removeObjectForKey:view];
+    AMDiagRestores++;
     view.userInteractionEnabled = [state[@"interaction"] boolValue];
     view.accessibilityElementsHidden = [state[@"accessibility"] boolValue];
     view.isAccessibilityElement = [state[@"element"] boolValue];
@@ -298,6 +300,12 @@ static void AMRestoreRemovedWidgets(void) {
 
 static NSString *AMLastReport;
 static BOOL AMScanQueued;
+// Passive telemetry: process-local counters; no UI mutation, scheduling or traversal in hooks.
+static double AMDiagLastQueueDelayMS, AMDiagMaxQueueDelayMS;
+static NSString *AMDiagLatest, *AMDiagPreviousSession;
+static NSMutableArray<NSString *> *AMDiagHistory;
+static NSString * const AMDiagCacheKey = @"AMapNoAds.diagnostic.lastCompleted.v1";
+static double AMDiagClock(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 static id AMReadObject(id object, NSString *name) {
     if (!object) return nil;
@@ -739,7 +747,8 @@ static void AMDebugRecordTab(UIView *bar, UIWindow *window) {
 static NSString *AMDebugJSON(void) {
     NSDictionary *document = @{@"schema": @1, @"hostVersion": AMDebugVersion(),
         @"rules": AMDebugSavedRules(), @"preview": AMDebugPreview ?: NSNull.null,
-        @"tabs": AMDebugTabs ?: @{}, @"ruleStatus": AMDebugRuleStatus ?: @{}};
+        @"tabs": AMDebugTabs ?: @{}, @"ruleStatus": AMDebugRuleStatus ?: @{},
+        @"automaticDiagnostic": AMDiagLatest ?: @"", @"previousSessionDiagnostic": AMDiagPreviousSession ?: @""};
     NSData *data = [NSJSONSerialization dataWithJSONObject:document options:NSJSONWritingPrettyPrinted error:NULL];
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
 }
@@ -1296,9 +1305,72 @@ static BOOL AMBlockWidgetAction(UIView *view) {
     }
     return NO;
 }
+// Snapshot structure from the existing scan. No new tree search, layout or hit-testing.
+static NSMapTable<NSString *, UIView *> *AMDiagPreviousTargets;
+static NSMutableSet<NSString *> *AMDiagSeenRules;
+static NSUInteger AMDiagScanCount, AMDiagSlowScans, AMDiagReplacementCount;
+static double AMDiagPeakMS, AMDiagLastPersist;
+static BOOL AMDiagScanRunning;
+static NSString *AMDiagStructure(UIView *v, UIWindow *window) {
+    CGRect r = AMRect(v, window);
+    NSMutableArray<NSString *> *path = [NSMutableArray array];
+    NSString *cell = @"-";
+    for (UIView *p = v; p && p != window && path.count < 7; p = p.superview) {
+        [path addObject:NSStringFromClass(p.class)];
+        if ([p isKindOfClass:UICollectionViewCell.class] || [p isKindOfClass:UITableViewCell.class]) {
+            cell = NSStringFromClass(p.class);
+        }
+    }
+    UIView *parent = v.superview;
+    NSString *source = AMDebugSourceKey(v);
+    return [NSString stringWithFormat:@"%@ rect=%.0f,%.0f %.0fx%.0f parentChildren=%lu cell=%@ source=%@",
+        [path componentsJoinedByString:@">"], r.origin.x,r.origin.y,r.size.width,r.size.height,
+        (unsigned long)parent.subviews.count, cell, source.length >= 12 ? [source substringToIndex:12] : @"-"];
+}
+static BOOL AMDiagAncestorsVisible(UIView *v, UIWindow *window) {
+    NSUInteger depth = 0;
+    for (UIView *p = v.superview; p && p != window; p = p.superview) {
+        if (++depth > 32 || p.hidden || p.alpha < 0.01) return NO;
+    }
+    return v.window == window;
+}
+static BOOL AMDiagOccupied(UIView *v, UIWindow *window) {
+    if (!v.hidden || !v.superview || !AMDiagAncestorsVisible(v, window)) return NO;
+    CGRect r = CGRectIntersection(AMRect(v, window), window.bounds);
+    return !CGRectIsNull(r) && CGRectGetWidth(r) >= 12 && CGRectGetHeight(r) >= 12;
+}
+static void AMDiagPublish(NSString *summary, NSString *detail) {
+    if (!AMDiagHistory) AMDiagHistory = [NSMutableArray array];
+    [AMDiagHistory addObject:summary];
+    if (AMDiagHistory.count > 16) [AMDiagHistory removeObjectAtIndex:0];
+    AMDiagLatest = [NSString stringWithFormat:@"%@\n%@\n近期扫描（最近16轮）:\n%@",
+        summary, detail, [AMDiagHistory componentsJoinedByString:@"\n"]];
+    // Preserve a bounded last-completed snapshot across app restarts; no disk I/O in hooks.
+    static BOOL loaded = NO;
+    if (!loaded) {
+        loaded = YES;
+        id prior = [NSUserDefaults.standardUserDefaults objectForKey:AMDiagCacheKey];
+        if ([prior isKindOfClass:NSString.class] && [prior length] <= 18000) AMDiagPreviousSession = prior;
+    }
+    double now = AMDiagClock();
+    if (!AMDiagLastPersist || now - AMDiagLastPersist >= 10.0) {
+        AMDiagLastPersist = now;
+        NSString *snapshot = AMDiagLatest.length <= 18000 ? AMDiagLatest : [AMDiagLatest substringToIndex:18000];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            [NSUserDefaults.standardUserDefaults setObject:snapshot forKey:AMDiagCacheKey];
+        });
+    }
+}
 static void AMScanWindow(UIWindow *window) {
     UIView *root = window.rootViewController.viewIfLoaded;
-    if (!root || !window.isKeyWindow || window.hidden) return;
+    if (!root || !window.isKeyWindow || window.hidden || AMDiagScanRunning) return;
+    AMDiagScanRunning = YES;
+    double scanStart = AMDiagClock();
+    NSUInteger beforeHide = AMDiagSuppressed, beforeRestore = AMDiagRestores;
+    NSMutableArray<NSString *> *diagModules = [NSMutableArray array];
+    NSMutableArray<NSString *> *diagRules = [NSMutableArray array];
+    NSMutableDictionary<NSString *, UIView *> *diagMatched = [NSMutableDictionary dictionary];
+    NSUInteger diagVisibleCells = 0, diagVisibleImages = 0, diagReappeared = 0, diagReplaced = 0;
     if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
     AMRestoreRemovedWidgets();
     NSArray *keys = @[@"orb", @"aiVoice", @"invite", @"rightTop", @"tabExplore", @"tabTaxi"];
@@ -1350,6 +1422,14 @@ static void AMScanWindow(UIWindow *window) {
         CGRect r = AMRect(v, window);
         if (!AMUsableRect(r, window)) continue;
         NSString *name = NSStringFromClass(v.class);
+        BOOL cell = [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class];
+        BOOL image = [name isEqualToString:@"AJXImageView"] || [name isEqualToString:@"AJXAnimatedImageView"];
+        if (!v.hidden && (cell || image) && AMDiagAncestorsVisible(v, window) && CGRectIntersectsRect(r, window.bounds) &&
+            CGRectGetWidth(r) >= 44 && CGRectGetHeight(r) >= 44) {
+            if (cell) diagVisibleCells++; else diagVisibleImages++;
+            if (diagModules.count < 16)
+                [diagModules addObject:AMDiagStructure(v, window)];
+        }
         if ([name isEqualToString:@"WINTabBar"]) {
             AMSyncCompactTab(v, window);
             if (AMCompactActive(v)) {
@@ -1392,8 +1472,9 @@ static void AMScanWindow(UIWindow *window) {
     }
     // 若扫描触及上限，不据此恢复未扫描到的对象。
     BOOL complete = cursor == pending.count;
+    double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.2\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1419,6 +1500,25 @@ static void AMScanWindow(UIWindow *window) {
             continue;
         }
         AMDebugRuleStatus[ruleID] = @"唯一命中";
+        // A different live object matched the same rule: recreation/reuse candidate, not proven rebound.
+        if (!AMDiagPreviousTargets) AMDiagPreviousTargets = [NSMapTable strongToWeakObjectsMapTable];
+        if (!AMDiagSeenRules) AMDiagSeenRules = [NSMutableSet set];
+        if (AMDiagSeenRules.count >= 256 && ![AMDiagSeenRules containsObject:ruleID]) {
+            [AMDiagSeenRules removeAllObjects]; [AMDiagPreviousTargets removeAllObjects];
+        }
+        UIView *prior = [AMDiagPreviousTargets objectForKey:ruleID];
+        BOOL replaced = [AMDiagSeenRules containsObject:ruleID] && prior != candidate;
+        BOOL reappeared = !candidate.hidden && candidate.window == window && [AMHiddenViews objectForKey:candidate] != nil;
+        if (replaced) { diagReplaced++; AMDiagReplacementCount++; }
+        if (reappeared) diagReappeared++;
+        [AMDiagSeenRules addObject:ruleID];
+        [AMDiagPreviousTargets setObject:candidate forKey:ruleID];
+        diagMatched[ruleID] = candidate;
+        if (diagRules.count < 24) {
+            [diagRules addObject:[NSString stringWithFormat:@"%@ %@%@%@ %@",
+                ruleID, rule[@"group"] ?: @"-", reappeared ? @" [同对象再显示]" : @"",
+                replaced ? @" [实例变化]" : @"", AMDiagStructure(candidate, window)]];
+        }
         if (!AMDebugRuleTargets) AMDebugRuleTargets = [NSMapTable strongToWeakObjectsMapTable];
         [AMDebugRuleTargets setObject:candidate forKey:ruleID];
         // 只在带兄弟结构的旧规则精确唯一命中后补充定位身份，保留原 ID。
@@ -1491,8 +1591,36 @@ static void AMScanWindow(UIWindow *window) {
     [report appendString:[topCandidates componentsJoinedByString:@"\n"]];
     [report appendString:@"\n\n底栏候选类/坐标 (无用户文本)\n"];
     [report appendString:[candidates componentsJoinedByString:@"\n"]];
+    // Read post-apply state without forcing layout. A nonzero frame is a potential gap, not proof of blank pixels.
+    NSUInteger diagOccupied = 0, diagDetached = 0, diagStillVisible = 0, diagClickable = 0;
+    NSMutableArray<NSString *> *diagGaps = [NSMutableArray array];
+    for (NSString *ruleID in diagMatched) {
+        UIView *v = diagMatched[ruleID];
+        if (!v.superview) { diagDetached++; continue; }
+        if (!v.hidden) diagStillVisible++;
+        if (v.userInteractionEnabled) diagClickable++;
+        if (AMDiagOccupied(v, window)) {
+            diagOccupied++;
+            if (diagGaps.count < 16) [diagGaps addObject:[NSString stringWithFormat:@"%@ %@", ruleID, AMDiagStructure(v, window)]];
+        }
+    }
+    double elapsed = (AMDiagClock()-scanStart)*1000.0;
+    AMDiagScanCount++;
+    if (elapsed >= 100.0) AMDiagSlowScans++;
+    AMDiagPeakMS = MAX(AMDiagPeakMS, elapsed);
+    NSString *summary = [NSString stringWithFormat:@"#%lu tab=%@ views=%lu complete=%d match=%.1fms total=%.1fms queueLate=%.1fms rules=%lu/%lu reopen=%lu replace=%lu gap=%lu",
+        (unsigned long)AMDiagScanCount, debugTab ?: @"?", (unsigned long)cursor, complete, (matchEnd-scanStart)*1000.0, elapsed, AMDiagLastQueueDelayMS,
+        (unsigned long)debugApplied,(unsigned long)eligibleRules.count,(unsigned long)diagReappeared,(unsigned long)diagReplaced,(unsigned long)diagOccupied];
+    NSString *detail = [NSString stringWithFormat:@"自定义规则启用=%d；可见模块候选 cell=%lu image=%lu\n累计隐藏重开=%lu 实例变化=%lu 慢扫描(>=100ms)=%lu 峰值=%.1fms 调度延迟峰值=%.1fms\n本轮隐藏=%lu 恢复=%lu 规则移出=%lu 未隐藏=%lu 仍启用交互=%lu\n候选占位（非零隐藏框，待布局核实）=%lu\n%@\n规则定位（最多24条）:\n%@\n可见模块结构（最多16条）:\n%@",
+        AMGet(@"customRulesEnabled", NO), (unsigned long)diagVisibleCells, (unsigned long)diagVisibleImages,
+        (unsigned long)AMDiagHiddenReopens,(unsigned long)AMDiagReplacementCount,(unsigned long)AMDiagSlowScans,AMDiagPeakMS,AMDiagMaxQueueDelayMS,
+        (unsigned long)(AMDiagSuppressed-beforeHide),(unsigned long)(AMDiagRestores-beforeRestore),(unsigned long)diagDetached,
+        (unsigned long)diagStillVisible,(unsigned long)diagClickable,(unsigned long)diagOccupied,
+        [diagGaps componentsJoinedByString:@"\n"],[diagRules componentsJoinedByString:@"\n"],[diagModules componentsJoinedByString:@"\n"]];
+    AMDiagPublish(summary, detail);
     AMLastReport = [report copy];
     AMDiagLog(AMLastReport);
+    AMDiagScanRunning = NO;
 }
 
 static void AMHideOrbOnAttach(UIView *view) {
@@ -1502,7 +1630,9 @@ static void AMHideOrbOnAttach(UIView *view) {
 }
 
 static NSString *AMDiagnosticReport(void) {
-    return AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。";
+    return [NSString stringWithFormat:@"%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
+        AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。",
+        AMDiagLatest ?: @"尚未采样。", AMDiagPreviousSession ?: @"无"];
 }
 
 static void AMScheduleScan(void) {
@@ -1511,8 +1641,11 @@ static void AMScheduleScan(void) {
     }
     if (AMScanQueued) return;
     AMScanQueued = YES;
+    double queuedAt = AMDiagClock();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         AMScanQueued = NO;
+        AMDiagLastQueueDelayMS = MAX(0.0, (AMDiagClock()-queuedAt)*1000.0-1200.0);
+        AMDiagMaxQueueDelayMS = MAX(AMDiagMaxQueueDelayMS, AMDiagLastQueueDelayMS);
         AMRefreshEntrypoints();
     });
 }
@@ -1666,7 +1799,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.1";
+    title.text = @"极简地图 · 0.5.2";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -1758,7 +1891,9 @@ static void AMScheduleScan(void) {
 
 - (void)diagnosticTapped {
     NSString *report = AMDiagnosticReport();
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"视图匹配诊断" message:report preferredStyle:UIAlertControllerStyleAlert];
+    NSString *summary = AMDiagHistory.lastObject ?: @"尚未采样";
+    NSString *message = [NSString stringWithFormat:@"%@\n\n自动日志：最近16轮、规则与模块定位、上一进程快照。点击复制诊断获取完整内容。", summary];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"自动诊断" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"复制诊断" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { UIPasteboard.generalPasteboard.string = report; }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"点选未隐藏控件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         UIWindow *window = self.view.window;
@@ -2064,7 +2199,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.1 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.2 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
@@ -2231,7 +2366,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.2] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2257,7 +2392,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.2] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2450,8 +2585,10 @@ static void AMSchedulePageRescans(void) {
 %group AM_DebugRebound
 %hook UIView
 - (void)setHidden:(BOOL)hidden {
+    BOOL observe = !hidden && [NSThread isMainThread] && self.hidden && [AMHiddenViews objectForKey:self] != nil;
     %orig;
-    // Do not enqueue a full hierarchy scan from setHidden:; AJX may repeatedly rebind visibility.
+    if (observe && !self.hidden && [AMHiddenViews objectForKey:self]) AMDiagHiddenReopens++;
+    // Only count visibility transitions; never schedule scans or re-hide from this hook.
 }
 %end
 %end
@@ -2716,7 +2853,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.2] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
