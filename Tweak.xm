@@ -500,12 +500,6 @@ static BOOL AMDebugSafeTargetMode(UIView *v, UIWindow *window, NSString *scope) 
         CGRectGetMidY(r) > window.safeAreaInsets.top;
 }
 static BOOL AMDebugSafeTarget(UIView *v, UIWindow *window) { return AMDebugSafeTargetMode(v, window, nil); }
-static BOOL AMDebugAutoCandidate(UIView *v, UIWindow *window) {
-    if (!AMDebugSafeTarget(v, window)) return NO;
-    if (AMDebugIsContainer(v)) return YES;
-    return ![v isKindOfClass:UILabel.class] && ![v isKindOfClass:UIImageView.class] &&
-        ![NSStringFromClass(v.class) isEqualToString:@"AJXLabel"];
-}
 static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window);
 static NSString *AMDebugSourceKey(UIView *v);
 
