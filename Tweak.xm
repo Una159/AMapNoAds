@@ -566,6 +566,8 @@ static BOOL AMDebugSafeTarget(UIView *v, UIWindow *window) { return AMDebugSafeT
 static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window);
 static NSString *AMDebugSourceKey(UIView *v);
 
+static BOOL AMDebugCanDetach(UIView *v, UIWindow *window);
+
 
 static BOOL AMDebugContainsProtectedStructure(UIView *v, UIWindow *window) {
     NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithArray:v.subviews];
