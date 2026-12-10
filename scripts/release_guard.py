@@ -25,10 +25,19 @@ require('AMGet(@"customRulesEnabled", NO)' in SOURCE,
 require("AMapNoAds.diagnostic.lastCompleted.v1" in SOURCE,
         "last completed diagnostic snapshot is missing")
 def function_body(name):
-    m=re.search(r"static\\s+(?:NSString\\s*\\*|void)\\s*"+name+r"\\s*\\([^)]*\\)\\s*\\{", SOURCE)
-    if not m: return None
+    needle=name+"("
+    pos=0
+    while True:
+        pos=SOURCE.find(needle,pos)
+        if pos < 0: return None
+        close=SOURCE.find(")",pos+len(needle))
+        if close < 0: return None
+        brace=close+1
+        while brace < len(SOURCE) and SOURCE[brace].isspace(): brace += 1
+        if brace < len(SOURCE) and SOURCE[brace]=="{": break
+        pos=close+1
     depth=1
-    i=m.end()
+    i=brace+1
     start=i
     while i < len(SOURCE) and depth:
         if SOURCE[i]=="{": depth += 1
