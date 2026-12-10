@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.7-rc1
+- Adds bounded CollectionView layout collapse for hidden AJX module groups that still leave space.
+- Groups matched hidden targets by their live UICollectionViewCell and measures combined covered area.
+- Collapses a cell only when >=3 hidden targets cover >=52% of the cell, or one target covers >=82%.
+- Hooks only an existing collectionView:layout:sizeForItemAtIndexPath: implementation on the concrete delegate class; if unavailable, leaves the cell untouched and reports a hook miss.
+- Uses height 0.5 plus layout invalidation; no data-source deletion, reloadData, or reusable-cell removeFromSuperview.
+- Adds diagnostics for collapsed-cell count and missing size-delegate hooks.
+
+
 ## 0.5.6-rc1
 - Diagnostic point selection can now directly act on high-confidence module recognition.
 - Confidence >=82 plus strict safety gates can auto-hide the recognized AJX module.

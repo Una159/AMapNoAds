@@ -125,3 +125,9 @@ MIT
 - 点选诊断不再只报告。推荐候选置信度 >=82 且通过安全门槛时，默认直接应用：普通 AJX 业务模块可逆隐藏；仅已确认可 detach 的宿主组件执行移出。
 - UICollectionViewCell/UITableViewCell 复用链、滚动骨架、地图、导航、底栏、接近整页的大容器永远不自动移出。
 - 诊断结果明确标记“已自动隐藏 / 已自动移出 / 仅诊断”。调试选择器也提供“直接应用推荐结果”。
+
+
+### 0.5.7-rc1（AJX 列表占位收缩）
+- 针对 0.5.6 真机持续出现的 gap=5：当同一 UICollectionViewCell 内多个已隐藏目标合计覆盖主要内容时，改由现有 UICollectionViewDelegateFlowLayout 尺寸回调把该 Cell 高度压到 0.5，并 invalidateLayout 让后续模块补位。
+- 安全阈值：至少 3 个隐藏目标且覆盖 >=52%，或单个目标覆盖 >=82%。只对当前真实 Cell/NSIndexPath 生效。
+- 不删除数据源、不 reloadData、不 removeFromSuperview 复用 Cell；若宿主没有 sizeForItemAtIndexPath 尺寸代理则不强行接管，并在诊断里记录“尺寸代理缺失”。
