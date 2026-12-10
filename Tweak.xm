@@ -1516,7 +1516,7 @@ static NSUInteger AMDiagCollapsedCells, AMDiagCollapseHookMisses;
 
 static CGSize AMCollapseSizeHook(id delegate, SEL cmd, UICollectionView *collectionView, UICollectionViewLayout *layout, NSIndexPath *indexPath) {
     NSString *className=NSStringFromClass([delegate class]);
-    IMP original=[AMCollapseOriginalIMPs[className] pointerValue];
+    IMP original=(IMP)[AMCollapseOriginalIMPs[className] pointerValue];
     CGSize size=CGSizeZero;
     if (original) size=((CGSize (*)(id,SEL,UICollectionView *,UICollectionViewLayout *,NSIndexPath *))original)(delegate,cmd,collectionView,layout,indexPath);
     else if ([layout isKindOfClass:UICollectionViewFlowLayout.class]) size=((UICollectionViewFlowLayout *)layout).itemSize;
@@ -1544,7 +1544,7 @@ static BOOL AMEnsureCollectionCollapseHook(UICollectionView *collectionView) {
     method=class_getInstanceMethod(cls, sel);
     if (!AMCollapseOriginalIMPs) AMCollapseOriginalIMPs=[NSMutableDictionary dictionary];
     if (!AMCollapseHookedClasses) AMCollapseHookedClasses=[NSMutableSet set];
-    AMCollapseOriginalIMPs[name]=[NSValue valueWithPointer:method_getImplementation(method)];
+    AMCollapseOriginalIMPs[name]=[NSValue valueWithPointer:(const void *)method_getImplementation(method)];
     method_setImplementation(method, (IMP)AMCollapseSizeHook);
     [AMCollapseHookedClasses addObject:name];
     return YES;
