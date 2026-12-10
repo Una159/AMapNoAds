@@ -1611,11 +1611,20 @@ static void AMApplyCollectionCollapseGroups(NSDictionary<NSValue *, NSDictionary
 
 // Only the confirmed homepage collection on 17.06.0 is eligible. Coordinates
 // identify the initial pair, never individual recycled cells after anchoring.
+static NSString *AMHomeFoldDiagnosis;
+static NSUInteger AMDiagEntryInstalls, AMDiagTwoFingerBegins, AMDiagEntryProbeBlocks;
+static NSString *AMDiagLastSettingsAttempt;
+
 static void AMUpdateHomeFeedFold(UIWindow *window, NSNumber *tab, NSArray<UICollectionView *> *candidates) {
     BOOL allowed=[tab isEqual:@0] && [AMDebugVersion() isEqualToString:@"17.06.0"] &&
         CGRectGetHeight(window.bounds)>CGRectGetWidth(window.bounds) && AMFeatureEnabled(@"homeFeedCollapse");
     UICollectionView *target=nil;
     NSIndexPath *start=nil;
+    if (!AMFeatureEnabled(@"homeFeedCollapse")) AMHomeFoldDiagnosis=@"关闭";
+    else if (!allowed) AMHomeFoldDiagnosis=@"不满足首页、版本或方向条件";
+    else if (candidates.count==0) AMHomeFoldDiagnosis=@"未找到首页列表";
+    else if (candidates.count>1) AMHomeFoldDiagnosis=@"候选列表不唯一";
+    else AMHomeFoldDiagnosis=@"不是支持的纵向流式布局";
     if (allowed && candidates.count==1) {
         UICollectionView *collection=candidates.firstObject;
         if ([collection.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class] &&
@@ -1625,6 +1634,7 @@ static void AMUpdateHomeFeedFold(UIWindow *window, NSNumber *tab, NSArray<UIColl
                 [collection numberOfItemsInSection:known.section]>=5) {
                 target=collection;
                 start=known;
+                AMHomeFoldDiagnosis=@"已保留首卡，复用已确认边界";
             } else {
                 CGFloat scale=CGRectGetWidth(window.bounds)/440.0;
                 UICollectionViewCell *primary=nil, *next=nil;
@@ -1645,9 +1655,17 @@ static void AMUpdateHomeFeedFold(UIWindow *window, NSNumber *tab, NSArray<UIColl
                 NSIndexPath *second=next ? [collection indexPathForCell:next] : nil;
                 if (primaryHits==1 && nextHits==1 && first && second && primary.class==next.class &&
                     first.item==0 && second.item==1 && first.section==second.section &&
-                    [collection numberOfItemsInSection:first.section]>=5 && AMEnsureCollectionCollapseHook(collection)) {
-                    target=collection;
-                    start=second;
+                    [collection numberOfItemsInSection:first.section]>=5) {
+                    if (AMEnsureCollectionCollapseHook(collection)) {
+                        target=collection;
+                        start=second;
+                        AMHomeFoldDiagnosis=@"首卡与折叠起点均已确认";
+                    } else {
+                        AMHomeFoldDiagnosis=@"两张卡已匹配，尺寸代理不可用";
+                    }
+                } else {
+                    AMHomeFoldDiagnosis=[NSString stringWithFormat:@"首卡匹配 %lu，第二卡匹配 %lu；边界未确认",
+                        (unsigned long)primaryHits, (unsigned long)nextHits];
                 }
             }
         }
@@ -1849,7 +1867,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc2\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc3\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         if (AMRetiredBuiltIn(key)) continue;
         BOOL enabled = AMFeatureEnabled(key);
@@ -1982,9 +2000,8 @@ static void AMScanWindow(UIWindow *window) {
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     if (complete) AMUpdateHomeFeedFold(window, debugTab, homeCollections);
     if ([debugTab isEqual:@0]) {
-        NSIndexPath *start=homeCollections.count==1 ? [AMHomeFoldFromIndex objectForKey:homeCollections.firstObject] : nil;
         [report appendFormat:@"首页折叠: %@｜候选列表 %lu\n",
-            !AMFeatureEnabled(@"homeFeedCollapse") ? @"关闭" : start ? @"已定位首卡后边界" : @"未确认结构，保留原样",
+            complete ? (AMHomeFoldDiagnosis ?: @"未采样") : @"扫描未完成，本轮未改折叠",
             (unsigned long)homeCollections.count];
     }
     AMApplyCollectionCollapseGroups(collapseGroups, window);
@@ -2041,8 +2058,10 @@ static void AMHideOrbOnAttach(UIView *view) {
 }
 
 static NSString *AMDiagnosticReport(void) {
-    return [NSString stringWithFormat:@"%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
+    return [NSString stringWithFormat:@"%@\n\n双指入口（本次启动）：安装 %lu 次，识别 %lu 次，点选模式拦下 %lu 次；最近一次：%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
         AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。",
+        (unsigned long)AMDiagEntryInstalls, (unsigned long)AMDiagTwoFingerBegins,
+        (unsigned long)AMDiagEntryProbeBlocks, AMDiagLastSettingsAttempt ?: @"未触发",
         AMDiagLatest ?: @"尚未采样。", AMDiagPreviousSession ?: @"无"];
 }
 
@@ -2207,7 +2226,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.7-rc2";
+    title.text = @"极简地图 · 0.5.7-rc3";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2620,7 +2639,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc2 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc3 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2721,9 +2740,15 @@ static void AMBeginCategoryProbe(UIWindow *window, NSString *group) { AMBeginPro
 
 static void AMPresentSettings(UIWindow *window) {
     UIViewController *top = AMPresenter(window);
-    if (!top || !top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed ||
-        top.presentedViewController || [top isKindOfClass:UIAlertController.class] ||
-        [top isKindOfClass:AMSettingsViewController.class] || [top isKindOfClass:AMRulesViewController.class]) return;
+    if (!top || !top.viewIfLoaded.window) { AMDiagLastSettingsAttempt=@"没有可用页面"; return; }
+    if (top.isBeingPresented || top.isBeingDismissed || top.presentedViewController) {
+        AMDiagLastSettingsAttempt=@"页面正在切换或已弹出其他页面"; return;
+    }
+    if ([top isKindOfClass:UIAlertController.class]) { AMDiagLastSettingsAttempt=@"系统弹窗正在显示"; return; }
+    if ([top isKindOfClass:AMSettingsViewController.class] || [top isKindOfClass:AMRulesViewController.class]) {
+        AMDiagLastSettingsAttempt=@"已在插件设置内"; return;
+    }
+    AMDiagLastSettingsAttempt=@"已请求打开设置";
     AMScanWindow(window);
     AMSettingsViewController *vc = [[AMSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
@@ -2758,7 +2783,12 @@ static void AMPresentSettings(UIWindow *window) {
 - (void)open:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan || ![gesture.view isKindOfClass:UIWindow.class]) return;
     UIWindow *window = (UIWindow *)gesture.view;
-    for (UIView *view in window.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) return;
+    AMDiagTwoFingerBegins++;
+    for (UIView *view in window.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) {
+        AMDiagEntryProbeBlocks++;
+        AMDiagLastSettingsAttempt=@"点选模式正在使用";
+        return;
+    }
     AMPresentSettings(window);
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
@@ -2799,7 +2829,8 @@ static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.7-rc2] settings gesture installed");
+        AMDiagEntryInstalls++;
+        NSLog(@"[AMapNoAds 0.5.7-rc3] settings gesture installed");
     }
     if (!win.isKeyWindow) return;
     AMFloatBall *ball = nil;
@@ -2826,7 +2857,7 @@ static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.7-rc2] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.7-rc3] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3311,7 +3342,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.7-rc2] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.7-rc3] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();

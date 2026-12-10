@@ -83,6 +83,12 @@ for key in ("invite", "rightTop", "tabExplore", "tabTaxi"):
             and "if (AMRetiredBuiltIn(k)) return NO;" in feature,
             f"retired built-in {key} is still active or configurable")
 
+report = function_body("AMDiagnosticReport") or ""
+require("AMDiagTwoFingerBegins" in report and "AMDiagLastSettingsAttempt" in report,
+        "settings entry diagnostics were dropped")
+require('#import "AMNDiag.h"' not in SOURCE,
+        "diagnostic report should not depend on an external AMNDiag header")
+
 # Guard against accidental return to aggressive periodic scanning.
 require("NSTimer scheduledTimerWithTimeInterval:0." not in SOURCE,
         "sub-second periodic scanner detected")
