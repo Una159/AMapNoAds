@@ -67,6 +67,22 @@ require(entry_only.strip() == "AMRefreshEntryWindows(NO);"
         and re.search(r"if \(scan\) \{\s+UIViewController \*presenter[^{}]+AMScanWindow\(win\);\s+\}", install_window),
         "entry-only path must never run a view scan")
 
+home_fold = function_body("AMUpdateHomeFeedFold") or ""
+require('[tab isEqual:@0]' in home_fold and '17.06.0' in home_fold
+        and 'candidates.count==1' in home_fold
+        and 'first.item==0 && second.item==1 && first.section==second.section' in home_fold
+        and 'start=second;' in home_fold,
+        "home feed fold lost its confirmed homepage/second-card boundary")
+require("scan = scan && win.isKeyWindow;" in install_window
+        and "win.windowLevel >= UIWindowLevelAlert" in install_window,
+        "global entry must not scan background windows or cover alert windows")
+retired = function_body("AMRetiredBuiltIn") or ""
+feature = function_body("AMFeatureEnabled") or ""
+for key in ("invite", "rightTop", "tabExplore", "tabTaxi"):
+    require(f'@"{key}"' in retired and f'@"key": @"{key}"' not in SOURCE
+            and "if (AMRetiredBuiltIn(k)) return NO;" in feature,
+            f"retired built-in {key} is still active or configurable")
+
 # Guard against accidental return to aggressive periodic scanning.
 require("NSTimer scheduledTimerWithTimeInterval:0." not in SOURCE,
         "sub-second periodic scanner detected")

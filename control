@@ -1,6 +1,6 @@
 Package: com.dylix.amapnoads
 Name: AMapNoAds
-Version: 0.5.7~rc1
+Version: 0.5.7~rc2
 Architecture: iphoneos-arm64
 Maintainer: Dylix
 Section: Tweaks

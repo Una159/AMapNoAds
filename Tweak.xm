@@ -85,7 +85,7 @@ static void AMSet(NSString *k, BOOL val) {
 
 static BOOL AMDefault(NSString *key) {
     // 未真机验证的首页隐藏功能默认关闭。
-    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key hasPrefix:@"group."] || [key isEqualToString:@"liquidGlass"];
+    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key isEqualToString:@"homeFeedCollapse"] || [key hasPrefix:@"group."] || [key isEqualToString:@"liquidGlass"];
 }
 
 static BOOL AMAutoApplyDiagnosticTargets(void) {
@@ -268,7 +268,13 @@ static NSArray<NSDictionary *> *AMDebugBudgetRules(NSArray<NSDictionary *> *rule
     if (budgetSkipped) *budgetSkipped=skipped;
     return unique;
 }
+static BOOL AMRetiredBuiltIn(NSString *k) {
+    return [k isEqualToString:@"invite"] || [k isEqualToString:@"rightTop"] ||
+           [k isEqualToString:@"tabExplore"] || [k isEqualToString:@"tabTaxi"];
+}
+
 static BOOL AMFeatureEnabled(NSString *k) {
+    if (AMRetiredBuiltIn(k)) return NO;
     if (!AMGet(@"master", YES)) return NO;
     if ([k hasPrefix:@"debug:"]) {
         for (NSDictionary *rule in AMDebugActiveRules())
@@ -1510,6 +1516,8 @@ static BOOL AMBlockWidgetAction(UIView *view) {
 }
 
 static NSMapTable<UICollectionView *, NSMutableSet<NSIndexPath *> *> *AMCollapsedCollectionItems;
+// Weak ownership: a closed/replaced homepage must not be retained.
+static NSMapTable<UICollectionView *, NSIndexPath *> *AMHomeFoldFromIndex;
 static NSMutableDictionary<NSString *, NSValue *> *AMCollapseOriginalIMPs;
 static NSMutableSet<NSString *> *AMCollapseHookedClasses;
 static NSUInteger AMDiagCollapsedCells, AMDiagCollapseHookMisses;
@@ -1521,7 +1529,10 @@ static CGSize AMCollapseSizeHook(id delegate, SEL cmd, UICollectionView *collect
     if (original) size=((CGSize (*)(id,SEL,UICollectionView *,UICollectionViewLayout *,NSIndexPath *))original)(delegate,cmd,collectionView,layout,indexPath);
     else if ([layout isKindOfClass:UICollectionViewFlowLayout.class]) size=((UICollectionViewFlowLayout *)layout).itemSize;
     NSMutableSet *collapsed=[AMCollapsedCollectionItems objectForKey:collectionView];
-    if ([collapsed containsObject:indexPath]) {
+    NSIndexPath *homeStart=[AMHomeFoldFromIndex objectForKey:collectionView];
+    BOOL homeFold=homeStart && [indexPath compare:homeStart]!=NSOrderedAscending &&
+        AMGet(@"master", YES) && AMGet(@"homeFeedCollapse", YES);
+    if (homeFold || [collapsed containsObject:indexPath]) {
         size.height=0.5;
         return size;
     }
@@ -1538,6 +1549,7 @@ static BOOL AMEnsureCollectionCollapseHook(UICollectionView *collectionView) {
     Method method=class_getInstanceMethod(cls, sel);
     if (!method) { AMDiagCollapseHookMisses++; return NO; }
     IMP original=method_getImplementation(method);
+    if (original == (IMP)AMCollapseSizeHook) return NO;
     const char *types=method_getTypeEncoding(method);
     // If inherited, materialize the method on this concrete delegate class before replacing it.
     class_addMethod(cls, sel, original, types);
@@ -1594,6 +1606,61 @@ static void AMApplyCollectionCollapseGroups(NSDictionary<NSValue *, NSDictionary
     for (UICollectionView *collection in touched) {
         [collection.collectionViewLayout invalidateLayout];
         [collection setNeedsLayout];
+    }
+}
+
+// Only the confirmed homepage collection on 17.06.0 is eligible. Coordinates
+// identify the initial pair, never individual recycled cells after anchoring.
+static void AMUpdateHomeFeedFold(UIWindow *window, NSNumber *tab, NSArray<UICollectionView *> *candidates) {
+    BOOL allowed=[tab isEqual:@0] && [AMDebugVersion() isEqualToString:@"17.06.0"] &&
+        CGRectGetHeight(window.bounds)>CGRectGetWidth(window.bounds) && AMFeatureEnabled(@"homeFeedCollapse");
+    UICollectionView *target=nil;
+    NSIndexPath *start=nil;
+    if (allowed && candidates.count==1) {
+        UICollectionView *collection=candidates.firstObject;
+        if ([collection.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class] &&
+            ((UICollectionViewFlowLayout *)collection.collectionViewLayout).scrollDirection==UICollectionViewScrollDirectionVertical) {
+            NSIndexPath *known=[AMHomeFoldFromIndex objectForKey:collection];
+            if (known && known.section<collection.numberOfSections &&
+                [collection numberOfItemsInSection:known.section]>=5) {
+                target=collection;
+                start=known;
+            } else {
+                CGFloat scale=CGRectGetWidth(window.bounds)/440.0;
+                UICollectionViewCell *primary=nil, *next=nil;
+                NSUInteger primaryHits=0, nextHits=0;
+                for (UICollectionViewCell *cell in collection.visibleCells) {
+                    if (cell.hidden || cell.alpha<0.01) continue;
+                    CGRect r=AMRect(cell, window);
+                    if (fabs(CGRectGetMinX(r))<8*scale && fabs(CGRectGetMinY(r)-605*scale)<20*scale &&
+                        fabs(CGRectGetWidth(r)-440*scale)<8*scale && fabs(CGRectGetHeight(r)-133*scale)<10*scale) {
+                        primary=cell; primaryHits++;
+                    }
+                    if (fabs(CGRectGetMinX(r)-14*scale)<8*scale && fabs(CGRectGetMinY(r)-754*scale)<20*scale &&
+                        fabs(CGRectGetWidth(r)-412*scale)<8*scale && fabs(CGRectGetHeight(r)-94*scale)<10*scale) {
+                        next=cell; nextHits++;
+                    }
+                }
+                NSIndexPath *first=primary ? [collection indexPathForCell:primary] : nil;
+                NSIndexPath *second=next ? [collection indexPathForCell:next] : nil;
+                if (primaryHits==1 && nextHits==1 && first && second && primary.class==next.class &&
+                    first.item==0 && second.item==1 && first.section==second.section &&
+                    [collection numberOfItemsInSection:first.section]>=5 && AMEnsureCollectionCollapseHook(collection)) {
+                    target=collection;
+                    start=second;
+                }
+            }
+        }
+    }
+    for (UICollectionView *collection in AMHomeFoldFromIndex.keyEnumerator.allObjects) {
+        if (collection.window!=window || collection==target) continue;
+        [AMHomeFoldFromIndex removeObjectForKey:collection];
+        [collection.collectionViewLayout invalidateLayout];
+    }
+    if (target && start && ![[AMHomeFoldFromIndex objectForKey:target] isEqual:start]) {
+        if (!AMHomeFoldFromIndex) AMHomeFoldFromIndex=[NSMapTable weakToStrongObjectsMapTable];
+        [AMHomeFoldFromIndex setObject:start forKey:target];
+        [target.collectionViewLayout invalidateLayout];
     }
 }
 
@@ -1679,6 +1746,7 @@ static void AMScanWindow(UIWindow *window) {
     NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithArray:window.subviews];
     NSArray *debugRules = AMGet(@"master", YES) ? AMDebugActiveRules() : @[];
     NSNumber *debugTab = AMDebugCurrentTab(window);
+    NSMutableArray<UICollectionView *> *homeCollections = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSMutableArray<UIView *> *> *debugHits = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSString *, UIView *> *debugBoundTargets = [NSMutableDictionary dictionary];
     NSMutableArray<NSDictionary *> *eligibleCandidates = [NSMutableArray array];
@@ -1726,6 +1794,9 @@ static void AMScanWindow(UIWindow *window) {
         CGRect r = AMRect(v, window);
         if (!AMUsableRect(r, window)) continue;
         NSString *name = NSStringFromClass(v.class);
+        if (!v.hidden && [debugTab isEqual:@0] && [name isEqualToString:@"AJXCollectioinView"] &&
+            [v isKindOfClass:UICollectionView.class] && CGRectIntersectsRect(r, window.bounds) &&
+            AMDiagAncestorsVisible(v, window)) [homeCollections addObject:(UICollectionView *)v];
         BOOL cell = [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class];
         BOOL image = [name isEqualToString:@"AJXImageView"] || [name isEqualToString:@"AJXAnimatedImageView"];
         if (!v.hidden && (cell || image) && AMDiagAncestorsVisible(v, window) && CGRectIntersectsRect(r, window.bounds) &&
@@ -1778,8 +1849,9 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc2\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
+        if (AMRetiredBuiltIn(key)) continue;
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
         if (enabled) [desired unionSet:hits[key]];
@@ -1908,6 +1980,13 @@ static void AMScanWindow(UIWindow *window) {
     [report appendFormat:@"AI 透明触控隔离层实际接收 %lu 次\n", (unsigned long)AMAIDeadZoneHits];
     [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
+    if (complete) AMUpdateHomeFeedFold(window, debugTab, homeCollections);
+    if ([debugTab isEqual:@0]) {
+        NSIndexPath *start=homeCollections.count==1 ? [AMHomeFoldFromIndex objectForKey:homeCollections.firstObject] : nil;
+        [report appendFormat:@"首页折叠: %@｜候选列表 %lu\n",
+            !AMFeatureEnabled(@"homeFeedCollapse") ? @"关闭" : start ? @"已定位首卡后边界" : @"未确认结构，保留原样",
+            (unsigned long)homeCollections.count];
+    }
     AMApplyCollectionCollapseGroups(collapseGroups, window);
     [report appendFormat:@"布局级折叠: 累计 %lu 个 Cell，尺寸代理缺失 %lu 次\n",
         (unsigned long)AMDiagCollapsedCells, (unsigned long)AMDiagCollapseHookMisses];
@@ -2094,10 +2173,7 @@ static void AMScheduleScan(void) {
         @{@"title": @"内置精简", @"items": @[
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的悬浮组件", @"icon":@"eye.slash"},
             @{@"key": @"aiVoice", @"title": @"移除 AI 长按说话", @"detail": @"17.06.0 原生底栏自动重排", @"icon":@"mic.slash"},
-            @{@"key": @"tabExplore", @"title": @"移除探索页面入口", @"detail": @"实验功能 · 保留原始页面索引", @"icon":@"safari"},
-            @{@"key": @"tabTaxi", @"title": @"移除打车页面入口", @"detail": @"实验功能 · 保留原始页面索引", @"icon":@"car"},
-            @{@"key": @"invite", @"title": @"隐藏邀请赚现金", @"detail": @"仅拦截已确认的推广入口", @"icon":@"gift"},
-            @{@"key": @"rightTop", @"title": @"隐藏打车右上角组合入口", @"detail": @"优先移除已确认券/企组合，未知头像不强制移除", @"icon":@"rectangle.topthird.inset.filled"}
+            @{@"key": @"homeFeedCollapse", @"title": @"折叠首页首卡下方内容", @"detail": @"保留五图标快捷卡；仅在确认首页列表结构时生效", @"icon":@"rectangle.compress.vertical"}
         ]},
     ]];
     [sections addObjectsFromArray:AMCategories()];
@@ -2131,7 +2207,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.7-rc1";
+    title.text = @"极简地图 · 0.5.7-rc2";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2544,7 +2620,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc2 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2691,8 +2767,12 @@ static void AMPresentSettings(UIWindow *window) {
 @end
 
 static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
-    if (!win || !win.isKeyWindow || win.hidden || win.alpha < 0.01 ||
-        win.windowLevel >= UIWindowLevelAlert || !win.rootViewController) return;
+    if (!win || win.hidden || win.alpha < 0.01 || !win.rootViewController ||
+        (!win.isKeyWindow && win.windowLevel != UIWindowLevelNormal) ||
+        win.windowLevel >= UIWindowLevelAlert) return;
+    if (win.windowScene && win.windowScene.activationState != UISceneActivationStateForegroundActive &&
+        win.windowScene.activationState != UISceneActivationStateForegroundInactive) return;
+    scan = scan && win.isKeyWindow;
     for (UIView *view in win.subviews) if ([view isKindOfClass:AMProbeOverlay.class]) {
         if (((AMProbeOverlay *)view).batchMode) {
             if (scan) AMScanWindow(win);
@@ -2719,8 +2799,9 @@ static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.7-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.7-rc2] settings gesture installed");
     }
+    if (!win.isKeyWindow) return;
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
         if ([v isKindOfClass:AMFloatBall.class]) { ball = (AMFloatBall *)v; break; }
@@ -2745,7 +2826,7 @@ static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.7-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.7-rc2] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2984,6 +3065,7 @@ static void AMSchedulePageRescans(void) {
 %hook UIViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    if ([NSThread isMainThread]) AMInstallOnWindowWithScan(self.viewIfLoaded.window, NO);
     AMSchedulePageRescans();
 }
 %end
@@ -3229,7 +3311,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.7-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.7-rc2] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
