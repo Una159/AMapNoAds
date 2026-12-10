@@ -506,6 +506,120 @@ static BOOL AMDebugAutoCandidate(UIView *v, UIWindow *window) {
     return ![v isKindOfClass:UILabel.class] && ![v isKindOfClass:UIImageView.class] &&
         ![NSStringFromClass(v.class) isEqualToString:@"AJXLabel"];
 }
+
+static BOOL AMDebugContainsProtectedStructure(UIView *v, UIWindow *window) {
+    NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithArray:v.subviews];
+    for (NSUInteger i=0; i<nodes.count && i<160; i++) {
+        UIView *child = nodes[i];
+        NSString *name = NSStringFromClass(child.class);
+        if ([child isKindOfClass:UIScrollView.class] || [child isKindOfClass:UITabBar.class] ||
+            [child isKindOfClass:UINavigationBar.class] || [name containsString:@"MapView"] ||
+            [name containsString:@"TabBar"] || [name containsString:@"Navigation"]) return YES;
+        [nodes addObjectsFromArray:child.subviews];
+    }
+    return nodes.count >= 160;
+}
+
+static NSDictionary *AMDebugModuleScore(UIView *v, UIWindow *window, NSString *scope, CGPoint point) {
+    if (!AMDebugSafeTargetMode(v, window, scope)) return nil;
+    CGRect r = AMRect(v, window), bounds = window.bounds;
+    if (!CGRectContainsPoint(CGRectInset(r, -2, -2), point)) return nil;
+    CGFloat wr = CGRectGetWidth(r) / MAX(1.0, CGRectGetWidth(bounds));
+    CGFloat hr = CGRectGetHeight(r) / MAX(1.0, CGRectGetHeight(bounds));
+    NSString *name = NSStringFromClass(v.class);
+
+    // 接近整页的容器永远不是自动点选目标。这个阈值专门挡住 440x849/440x956 一类页面骨架。
+    if ((wr > 0.92 && hr > 0.52) || CGRectGetHeight(r) > 560) return nil;
+    for (NSString *blocked in @[@"WINRootView", @"AJXWINView", @"WINMultiStyleRootView",
+                                @"NMMoveContentView", @"AMCommonContentBackgroundView",
+                                @"UILayoutContainerView", @"UINavigationTransitionView",
+                                @"UIViewControllerWrapperView"])
+        if ([name isEqualToString:blocked]) return nil;
+    if (AMDebugContainsProtectedStructure(v, window)) return nil;
+
+    NSInteger score = 10;
+    NSMutableArray<NSString *> *reasons = [NSMutableArray array];
+    BOOL container = AMDebugIsContainer(v);
+    BOOL stable = AMDebugStableIdentity(v, window) != nil;
+    BOOL source = AMDebugSourceKey(v).length > 0;
+
+    if (container) { score += 24; [reasons addObject:@"AJX业务容器"]; }
+    if (stable) { score += 25; [reasons addObject:@"稳定AJX身份"]; }
+    if (source) { score += 14; [reasons addObject:@"源码/CSS指纹"]; }
+
+    if (wr >= 0.72 && wr <= 1.01) { score += 13; [reasons addObject:@"横向完整模块"]; }
+    else if (wr >= 0.35) score += 5;
+
+    CGFloat height = CGRectGetHeight(r);
+    if (height >= 52 && height <= 240) { score += 14; [reasons addObject:@"模块高度合理"]; }
+    else if (height >= 36 && height < 52) score += 5;
+    else if (height < 28) score -= 14;
+
+    NSUInteger children = v.subviews.count;
+    if (children >= 1 && children <= 12) { score += 8; [reasons addObject:@"子层结构完整"]; }
+    else if (children > 30) score -= 12;
+
+    NSUInteger labels=0, images=0, controls=0;
+    NSMutableArray<UIView *> *nodes=[NSMutableArray arrayWithArray:v.subviews];
+    for (NSUInteger i=0; i<nodes.count && i<80; i++) {
+        UIView *child=nodes[i];
+        NSString *cls=NSStringFromClass(child.class);
+        if ([child isKindOfClass:UILabel.class] || [cls isEqualToString:@"AJXLabel"]) labels++;
+        if (AMDebugIsImage(child)) images++;
+        if ([child isKindOfClass:UIControl.class] || child.userInteractionEnabled) controls++;
+        [nodes addObjectsFromArray:child.subviews];
+    }
+    NSUInteger kinds=(labels>0)+(images>0)+(controls>0);
+    if (kinds >= 2) { score += 8; [reasons addObject:@"内容类型完整"]; }
+
+    // 小的内部文本/图像层可以参与候选，但不能压过真正的模块边界。
+    if (wr < 0.7 && height < 45) score -= 8;
+    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIImageView.class]) score -= 15;
+
+    NSInteger confidence = MAX(0, MIN(99, score));
+    NSString *risk = confidence >= 78 && stable ? @"低" : confidence >= 58 ? @"中" : @"高";
+    return @{@"view": v, @"score": @(score), @"confidence": @(confidence),
+             @"risk": risk, @"reasons": reasons};
+}
+
+static NSArray<NSDictionary *> *AMDebugRankModuleCandidates(UIView *target, UIView *leaf, UIWindow *window, NSString *scope, CGPoint point) {
+    NSMutableArray<UIView *> *views=[NSMutableArray array];
+    NSMutableSet<NSValue *> *seen=[NSMutableSet set];
+    for (UIView *start in @[leaf ?: NSNull.null, target ?: NSNull.null]) {
+        if (![start isKindOfClass:UIView.class]) continue;
+        NSUInteger depth=0;
+        for (UIView *p=start; p && p!=window && depth<9; p=p.superview, depth++) {
+            NSValue *key=[NSValue valueWithNonretainedObject:p];
+            if ([seen containsObject:key]) continue;
+            [seen addObject:key];
+            [views addObject:p];
+        }
+    }
+    NSMutableArray<NSDictionary *> *ranked=[NSMutableArray array];
+    for (UIView *v in views) {
+        NSDictionary *entry=AMDebugModuleScore(v, window, scope, point);
+        if (entry) [ranked addObject:entry];
+    }
+    [ranked sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger sa=[a[@"score"] integerValue], sb=[b[@"score"] integerValue];
+        if (sa>sb) return NSOrderedAscending;
+        if (sa<sb) return NSOrderedDescending;
+        CGRect ra=AMRect(a[@"view"], window), rb=AMRect(b[@"view"], window);
+        CGFloat aa=CGRectGetWidth(ra)*CGRectGetHeight(ra), ab=CGRectGetWidth(rb)*CGRectGetHeight(rb);
+        return aa<ab ? NSOrderedAscending : aa>ab ? NSOrderedDescending : NSOrderedSame;
+    }];
+    return ranked;
+}
+
+static NSString *AMDebugCandidateSummary(NSDictionary *entry, UIWindow *window) {
+    if (!entry) return @"未找到安全模块边界";
+    UIView *v=entry[@"view"];
+    CGRect r=AMRect(v, window);
+    NSArray *reasons=entry[@"reasons"];
+    return [NSString stringWithFormat:@"推荐模块：%@ %.0fx%.0f\n置信度：%@%% · 风险：%@\n原因：%@",
+            NSStringFromClass(v.class), CGRectGetWidth(r), CGRectGetHeight(r),
+            entry[@"confidence"], entry[@"risk"], [reasons componentsJoinedByString:@" / "]];
+}
 static NSArray *AMDebugPath(UIView *v, UIWindow *window) {
     NSMutableArray *path = [NSMutableArray array];
     for (UIView *p = v; p && p != window && path.count < 5; p = p.superview)
@@ -1474,7 +1588,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.2\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.4-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1799,7 +1913,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.2";
+    title.text = @"极简地图 · 0.5.4-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2111,34 +2225,35 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         }
         UIView *candidate = nil;
         NSString *scope = self.batchScope == 1 ? @"image" : self.batchScope == 2 ? @"block" : nil;
+        NSDictionary *best = nil;
         if ([scope isEqual:@"image"]) {
             NSUInteger budget = 1500;
-            // 从命中分支开始，再检查邻近绘制层（可见但没有交互的图片）。
             for (UIView *p=target; p && p != window && !candidate && budget; p=p.superview)
                 candidate = AMDebugImageAtPoint(p, window, point, &budget);
             if (!candidate) candidate = AMDebugImageAtPoint(window, window, point, &budget);
-        } else if ([scope isEqual:@"block"]) {
-            for (UIView *p=leaf; p && p != window; p=p.superview)
-                if (AMDebugSafeTargetMode(p, window, scope)) candidate = p;
         } else {
-        for (UIView *p = target; p && p != window; p = p.superview) {
-            if (AMDebugAutoCandidate(p, window)) {
-                candidate = p; break;
-            }
+            NSArray<NSDictionary *> *ranked = AMDebugRankModuleCandidates(target, leaf, window, scope, point);
+            best = ranked.firstObject;
+            candidate = best[@"view"];
+            // 自动模式低置信度时宁可不改 UI；诊断模式仍可显示候选供分析。
+            if (!scope && best && [best[@"confidence"] integerValue] < 58) candidate = nil;
         }
-        // 命中的交互层过大时，从可见绘制层上溯至最近的小组件。
-        if (!candidate) for (UIView *p = leaf; p && p != window; p = p.superview) {
-            if (AMDebugAutoCandidate(p, window)) {
-                candidate = p; break;
-            }
-        }
-        if (!candidate) {
+        if (!candidate && !scope) {
             NSUInteger budget = 1500;
-            candidate = AMDebugImageAtPoint(window, window, point, &budget);
-            if (candidate) scope = @"image";
-        }
+            UIView *image = AMDebugImageAtPoint(window, window, point, &budget);
+            NSDictionary *imageScore = image ? AMDebugModuleScore(image, window, @"image", point) : nil;
+            if (imageScore && [imageScore[@"confidence"] integerValue] >= 62) {
+                candidate = image; best = imageScore; scope = @"image";
+            }
         }
         NSDictionary *rule = candidate ? AMDebugMakeRuleScoped(candidate, window, !scope && AMDebugCanDetach(candidate, window), scope) : nil;
+        if (rule && best) {
+            NSMutableDictionary *scored=[rule mutableCopy];
+            scored[@"selectorVersion"]=@2;
+            scored[@"confidence"]=best[@"confidence"];
+            scored[@"risk"]=best[@"risk"];
+            rule=scored;
+        }
         if (rule && category) {
             NSMutableDictionary *categorized = [rule mutableCopy];
             categorized[@"group"] = self.categoryGroup;
@@ -2156,29 +2271,32 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         return;
     }
     if (self.debugMode) {
-        NSMutableArray<UIView *> *candidates = [NSMutableArray array];
-        for (UIView *p = leaf; p && p != window && candidates.count < 8; p = p.superview) {
-            if (AMDebugSafeTarget(p, window)) [candidates addObject:p];
-        }
-        // 优先显示实际接收点击的组件，而非仅绘制图标的叶子层。
-        if ([candidates containsObject:target]) {
-            [candidates removeObjectIdenticalTo:target];
-            [candidates insertObject:target atIndex:0];
-        }
+        NSArray<NSDictionary *> *ranked = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
+        NSArray<NSDictionary *> *candidates = ranked.count > 5 ? [ranked subarrayWithRange:NSMakeRange(0, 5)] : ranked;
         [self removeFromSuperview];
         UIViewController *presenter = AMPresenter(window);
         if (!presenter || presenter.presentedViewController) return;
-        UIAlertController *pick = [UIAlertController alertControllerWithTitle:@"选择预览组件"
-            message:@"优先选择实际点击组件，再按需选择父组件。仅绘制图标的层可能不会隐藏整个入口。已知地图浮窗可移除，其他控件隐藏并禁用交互。"
+        NSDictionary *recommended = candidates.firstObject;
+        UIAlertController *pick = [UIAlertController alertControllerWithTitle:@"智能模块识别"
+            message:[NSString stringWithFormat:@"%@\n\n坐标仅作辅助；整页、地图、底栏、滚动骨架会自动排除。", AMDebugCandidateSummary(recommended, window)]
             preferredStyle:UIAlertControllerStyleAlert];
-        for (UIView *candidate in candidates) {
+        for (NSDictionary *entry in candidates) {
+            UIView *candidate = entry[@"view"];
             CGRect r = AMRect(candidate, window);
             BOOL detach = AMDebugCanDetach(candidate, window);
             NSDictionary *rule = AMDebugMakeRule(candidate, window, detach);
-            NSString *title = [NSString stringWithFormat:@"%@%@ %@ %.0fx%.0f", candidate == target ? @"推荐·" : @"", detach ? @"移除" : @"隐藏", NSStringFromClass(candidate.class), r.size.width, r.size.height];
+            NSString *title = [NSString stringWithFormat:@"%@ %@%% · %@ %.0fx%.0f",
+                entry == recommended ? @"推荐" : @"候选", entry[@"confidence"], NSStringFromClass(candidate.class), r.size.width, r.size.height];
             [pick addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
                 if (!rule || AMDebugPreview || candidate.window != window) return;
                 AMDebugPreview = AMDebugMakeRule(candidate, window, detach) ?: rule;
+                if (AMDebugPreview) {
+                    NSMutableDictionary *scored=[AMDebugPreview mutableCopy];
+                    scored[@"selectorVersion"]=@2;
+                    scored[@"confidence"]=entry[@"confidence"];
+                    scored[@"risk"]=entry[@"risk"];
+                    AMDebugPreview=scored;
+                }
                 AMDebugPreviewTarget = candidate;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                     if (AMDebugLivePreview(window, AMDebugCurrentTab(window))) {
@@ -2199,9 +2317,12 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.2 点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.4-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
+    NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
+    NSDictionary *recommendedDiagnosis = rankedDiagnosis.firstObject;
+    [report appendFormat:@"\n%@\n\n候选层级：\n", AMDebugCandidateSummary(recommendedDiagnosis, window)];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
         CGRect r = AMRect(p, window);
         [report appendFormat:@"%@ %.0f,%.0f %.0fx%.0f，子视图 %lu\n", NSStringFromClass(p.class), r.origin.x, r.origin.y, r.size.width, r.size.height, (unsigned long)p.subviews.count];
@@ -2366,7 +2487,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.2] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.4-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2392,7 +2513,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.2] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.4-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2853,7 +2974,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.2] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.4-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();
