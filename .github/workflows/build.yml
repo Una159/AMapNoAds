@@ -23,6 +23,18 @@ jobs:
               assert plistlib.loads((p/f).read_bytes())['Filter']['Bundles'] == ['com.autonavi.amap']
           assert (p/'Tweak.xm').is_file()
           PY
+      - name: Release quality gates
+        run: |
+          python3 scripts/release_guard.py
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("Tweak.xm").read_text()
+          assert "@%hook" not in source, "malformed Logos hook token"
+          assert source.count("%hook") == source.count("%end"), "unbalanced Logos hook/end count"
+          assert "AMapNoAds.diagnostic.lastCompleted.v1" in source, "diagnostic persistence missing"
+          assert 'AMGet(@"customRulesEnabled", NO)' in source, "custom rules must remain fail-safe off by default"
+          PY
       - name: Install build dependencies
         run: |
           brew install ldid xz make
@@ -40,6 +52,10 @@ jobs:
           mkdir -p output
           cp "$dylib" output/AMapNoAds.dylib
           lipo -info output/AMapNoAds.dylib
+          file output/AMapNoAds.dylib
+          test -s output/AMapNoAds.dylib
+          deb="$(find packages -name '*.deb' -type f -print -quit)"
+          test -n "$deb" && test -s "$deb"
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
