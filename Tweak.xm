@@ -506,6 +506,9 @@ static BOOL AMDebugAutoCandidate(UIView *v, UIWindow *window) {
     return ![v isKindOfClass:UILabel.class] && ![v isKindOfClass:UIImageView.class] &&
         ![NSStringFromClass(v.class) isEqualToString:@"AJXLabel"];
 }
+static NSDictionary *AMDebugStableIdentity(UIView *v, UIWindow *window);
+static NSString *AMDebugSourceKey(UIView *v);
+
 
 static BOOL AMDebugContainsProtectedStructure(UIView *v, UIWindow *window) {
     NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithArray:v.subviews];
