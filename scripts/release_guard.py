@@ -24,10 +24,22 @@ require('AMGet(@"customRulesEnabled", NO)' in SOURCE,
 # directly detach views or schedule recursive scans.
 require("AMapNoAds.diagnostic.lastCompleted.v1" in SOURCE,
         "last completed diagnostic snapshot is missing")
+def function_body(name):
+    m=re.search(r"static\\s+(?:NSString\\s*\\*|void)\\s*"+name+r"\\s*\\([^)]*\\)\\s*\\{", SOURCE)
+    if not m: return None
+    depth=1
+    i=m.end()
+    start=i
+    while i < len(SOURCE) and depth:
+        if SOURCE[i]=="{": depth += 1
+        elif SOURCE[i]=="}": depth -= 1
+        i += 1
+    return SOURCE[start:i-1] if depth == 0 else None
+
 for fn in ("AMDiagnosticReport", "AMDiagLog"):
-    m=re.search(r"static\\s+(?:NSString\\s*\\*|void)\\s*"+fn+r"\\s*\\([^)]*\\)\\s*\\{", SOURCE)
-    if m:
-        body=SOURCE[m.end():m.end()+12000]
+    body=function_body(fn)
+    require(body is not None, f"{fn} definition missing/unbalanced")
+    if body is not None:
         for forbidden in ("removeFromSuperview", "AMScheduleScan(", "setNeedsLayout", "layoutIfNeeded"):
             require(forbidden not in body, f"{fn} contains UI mutation/scheduling: {forbidden}")
 # Guard against accidental return to aggressive periodic scanning.

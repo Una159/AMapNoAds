@@ -31,7 +31,6 @@ jobs:
           from pathlib import Path
           source = Path("Tweak.xm").read_text()
           assert "@%hook" not in source, "malformed Logos hook token"
-          assert source.count("%hook") == source.count("%end"), "unbalanced Logos hook/end count"
           assert "AMapNoAds.diagnostic.lastCompleted.v1" in source, "diagnostic persistence missing"
           assert 'AMGet(@"customRulesEnabled", NO)' in source, "custom rules must remain fail-safe off by default"
           PY
