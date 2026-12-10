@@ -87,6 +87,10 @@ static BOOL AMDefault(NSString *key) {
     // 未真机验证的首页隐藏功能默认关闭。
     return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key hasPrefix:@"group."] || [key isEqualToString:@"liquidGlass"];
 }
+
+static BOOL AMAutoApplyDiagnosticTargets(void) {
+    return AMGet(@"autoApplyDiagnosticTargets", YES);
+}
 static void AMRefreshEntrypoints(void);
 static void AMScanWindow(UIWindow *window);
 static NSString *AMDiagnosticReport(void);
@@ -675,6 +679,33 @@ static NSString *AMDebugCandidateSummary(NSDictionary *entry, UIWindow *window) 
     return [NSString stringWithFormat:@"推荐模块：%@ %.0fx%.0f\n置信度：%@%% · 风险：%@\n原因：%@",
             NSStringFromClass(v.class), CGRectGetWidth(r), CGRectGetHeight(r),
             entry[@"confidence"], entry[@"risk"], [reasons componentsJoinedByString:@" / "]];
+}
+
+static BOOL AMDebugInsideReusableCell(UIView *v, UIWindow *window) {
+    for (UIView *p=v; p && p!=window; p=p.superview)
+        if ([p isKindOfClass:UICollectionViewCell.class] || [p isKindOfClass:UITableViewCell.class] ||
+            [NSStringFromClass(p.class) containsString:@"Cell"]) return YES;
+    return NO;
+}
+static BOOL AMDebugCanAutoHide(NSDictionary *entry, UIWindow *window) {
+    UIView *v=entry[@"view"];
+    if (!v || [entry[@"confidence"] integerValue] < 82) return NO;
+    if (AMDebugInsideReusableCell(v, window)) return NO;
+    if (AMDebugContainsProtectedStructure(v, window)) return NO;
+    CGRect r=AMRect(v, window);
+    CGFloat wr=CGRectGetWidth(r)/MAX(1.0,CGRectGetWidth(window.bounds));
+    CGFloat hr=CGRectGetHeight(r)/MAX(1.0,CGRectGetHeight(window.bounds));
+    return wr <= 1.01 && hr <= 0.28 && CGRectGetHeight(r) <= 260;
+}
+static NSString *AMDebugAutoApplyEntry(NSDictionary *entry, UIWindow *window) {
+    if (!AMAutoApplyDiagnosticTargets() || !AMDebugCanAutoHide(entry, window)) return @"仅诊断";
+    UIView *v=entry[@"view"];
+    if (AMDebugCanDetach(v, window)) {
+        AMRemoveWidget(v, @"debug:auto-diagnostic");
+        return @"已自动移出";
+    }
+    AMSuppressView(v);
+    return @"已自动隐藏";
 }
 static NSArray *AMDebugPath(UIView *v, UIWindow *window) {
     NSMutableArray *path = [NSMutableArray array];
@@ -1655,7 +1686,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.5-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.6-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1988,7 +2019,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.5-rc1";
+    title.text = @"极简地图 · 0.5.6-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2355,6 +2386,15 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         UIAlertController *pick = [UIAlertController alertControllerWithTitle:@"智能模块识别"
             message:[NSString stringWithFormat:@"%@\n\n坐标仅作辅助；整页、地图、底栏、滚动骨架会自动排除。", AMDebugCandidateSummary(recommended, window)]
             preferredStyle:UIAlertControllerStyleAlert];
+
+        if (recommended && AMDebugCanAutoHide(recommended, window)) {
+            UIView *recommendedView=recommended[@"view"];
+            [pick addAction:[UIAlertAction actionWithTitle:@"直接应用推荐结果" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                if (recommendedView.window != window) return;
+                AMDebugAutoApplyEntry(recommended, window);
+                AMScheduleScan();
+            }]];
+        }
         for (NSDictionary *entry in candidates) {
             UIView *candidate = entry[@"view"];
             CGRect r = AMRect(candidate, window);
@@ -2392,12 +2432,13 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.5-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.6-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
     NSDictionary *recommendedDiagnosis = rankedDiagnosis.firstObject;
-    [report appendFormat:@"\n%@\n\n候选层级：\n", AMDebugCandidateSummary(recommendedDiagnosis, window)];
+    NSString *autoAction = AMDebugAutoApplyEntry(recommendedDiagnosis, window);
+    [report appendFormat:@"\n%@\n处理：%@\n\n候选层级：\n", AMDebugCandidateSummary(recommendedDiagnosis, window), autoAction];
     for (UIView *p = leaf; p && p != window; p = p.superview) {
         CGRect r = AMRect(p, window);
         [report appendFormat:@"%@ %.0f,%.0f %.0fx%.0f，子视图 %lu\n", NSStringFromClass(p.class), r.origin.x, r.origin.y, r.size.width, r.size.height, (unsigned long)p.subviews.count];
@@ -2562,7 +2603,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.5-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.6-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2588,7 +2629,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.5-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.6-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3049,7 +3090,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.5-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.6-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();

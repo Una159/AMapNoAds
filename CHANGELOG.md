@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.6-rc1
+- Diagnostic point selection can now directly act on high-confidence module recognition.
+- Confidence >=82 plus strict safety gates can auto-hide the recognized AJX module.
+- Only already-verified detachable host widgets are physically removed; ordinary AJX modules are hidden reversibly.
+- Reusable collection/table cells, scrolling skeletons, map/navigation/tab structures and large page containers are never auto-removed.
+- Diagnostic report records whether the recommendation was auto-hidden, auto-removed or left diagnostic-only.
+- Debug picker includes a one-tap “directly apply recommended result” action for safe high-confidence candidates.
+
+
 ## 0.5.5-rc1
 - Added non-destructive runtime deduplication for legacy point-selection rules.
 - Added a per-page evaluation budget (16 rules, adaptive reduction to 10 after >=180ms scans).
