@@ -51,6 +51,22 @@ for fn in ("AMDiagnosticReport", "AMDiagLog"):
     if body is not None:
         for forbidden in ("removeFromSuperview", "AMScheduleScan(", "setNeedsLayout", "layoutIfNeeded"):
             require(forbidden not in body, f"{fn} contains UI mutation/scheduling: {forbidden}")
+# A page with no active rules still needs its settings entry, without a view scan.
+page_rescans = function_body("AMSchedulePageRescans") or ""
+entry_only = function_body("AMRefreshEntryGesturesOnly") or ""
+entry_windows = function_body("AMRefreshEntryWindows") or ""
+install_window = function_body("AMInstallOnWindowWithScan") or ""
+require("AMRefreshEntryGesturesOnly();" in page_rescans,
+        "page transitions no longer refresh the entry without rules")
+require(entry_only.strip() == "AMRefreshEntryWindows(NO);"
+        and "AMScanWindow(" not in entry_windows
+        and "AMInstallOnWindowWithScan(window, scan);" in entry_windows
+        and "AMInstallOnWindowWithScan(delegate.window, scan);" in entry_windows
+        and len(re.findall(r"\bAMScanWindow\(win\);", install_window)) == 2
+        and "if (scan) AMScanWindow(win);" in install_window
+        and re.search(r"if \(scan\) \{\s+UIViewController \*presenter[^{}]+AMScanWindow\(win\);\s+\}", install_window),
+        "entry-only path must never run a view scan")
+
 # Guard against accidental return to aggressive periodic scanning.
 require("NSTimer scheduledTimerWithTimeInterval:0." not in SOURCE,
         "sub-second periodic scanner detected")
