@@ -83,9 +83,27 @@ static void AMSet(NSString *k, BOOL val) {
     [defaults setBool:val forKey:AMKey(k)];
 }
 
+static BOOL AMRuntimeActive = YES;
+static NSUInteger AMRuntimeGeneration = 1;
+static NSUInteger AMDiagBackgroundSkips, AMDiagStaleScanSkips;
+
+static NSString *AMStableString(id value) {
+    if (![value isKindOfClass:NSString.class]) return nil;
+    return [(NSString *)value copy];
+}
+static BOOL AMStringHasPrefix(id value, NSString *prefix) {
+    NSString *stable=AMStableString(value);
+    return stable.length && [prefix isKindOfClass:NSString.class] && [stable hasPrefix:prefix];
+}
+static BOOL AMCanRunUIWork(void) {
+    if (!AMRuntimeActive) return NO;
+    UIApplication *app=UIApplication.sharedApplication;
+    return app.applicationState == UIApplicationStateActive;
+}
+
 static BOOL AMDefault(NSString *key) {
     // 未真机验证的首页隐藏功能默认关闭。
-    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || [key hasPrefix:@"group."] || [key isEqualToString:@"liquidGlass"];
+    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || AMStringHasPrefix(key, @"group.") || [key isEqualToString:@"liquidGlass"];
 }
 
 static BOOL AMAutoApplyDiagnosticTargets(void) {
@@ -270,7 +288,7 @@ static NSArray<NSDictionary *> *AMDebugBudgetRules(NSArray<NSDictionary *> *rule
 }
 static BOOL AMFeatureEnabled(NSString *k) {
     if (!AMGet(@"master", YES)) return NO;
-    if ([k hasPrefix:@"debug:"]) {
+    if (AMStringHasPrefix(k, @"debug:")) {
         for (NSDictionary *rule in AMDebugActiveRules())
             if ([rule[@"id"] isEqual:k] && [rule[@"version"] isEqual:AMDebugVersion()] && AMRuleGroupEnabled(rule)) return YES;
         return NO;
@@ -447,7 +465,7 @@ static BOOL AMMatchesText(UIView *view, NSSet<NSString *> *terms) {
     if ([view isKindOfClass:UILabel.class] && AMTermMatches(((UILabel *)view).text, terms)) return YES;
     if ([view isKindOfClass:UIButton.class] && AMTermMatches(((UIButton *)view).currentTitle, terms)) return YES;
     NSString *name = NSStringFromClass(view.class);
-    if ([name hasPrefix:@"AJX"]) {
+    if (AMStringHasPrefix(name, @"AJX")) {
         NSSet *cached = objc_getAssociatedObject(view, &AMAJXTextMatchKey);
         if ([cached intersectsSet:terms]) return YES;
         if ([name containsString:@"Label"]) {
@@ -473,7 +491,7 @@ static BOOL AMMatchesText(UIView *view, NSSet<NSString *> *terms) {
 }
 
 static BOOL AMAIComponent(UIView *view) {
-    if (![NSStringFromClass(view.class) hasPrefix:@"AJX"]) return NO;
+    if (!AMStringHasPrefix(NSStringFromClass(view.class), @"AJX")) return NO;
     id element = AMReadObject(view, @"element");
     id props = AMReadObject(AMReadObject(element, @"propertyModel"), @"attributeProps");
     if (![props isKindOfClass:NSDictionary.class]) return NO;
@@ -508,7 +526,7 @@ static BOOL AMDebugIsImage(UIView *v) {
     if (AMDebugIsContainer(v) && v.subviews.count) return NO;
     if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image != nil) return YES;
     if (v.subviews.count) return NO;
-    if ([name hasPrefix:@"AJXImage"] || [name hasPrefix:@"AJXGif"] || AMDebugIsContainer(v)) {
+    if (AMStringHasPrefix(name, @"AJXImage") || AMStringHasPrefix(name, @"AJXGif") || AMDebugIsContainer(v)) {
         if (v.layer.contents != nil) return YES;
         // 仅检查资源是否存在，不记录 URL、图像或业务数据。
         return AMText(AMReadObject(v, @"src")).length > 0 ||
@@ -525,9 +543,9 @@ static BOOL AMDebugSafeTargetMode(UIView *v, UIWindow *window, NSString *scope) 
     for (UIView *p = v; p && p != window; p = p.superview) {
         NSString *ancestor = NSStringFromClass(p.class);
         if ([p isKindOfClass:UITabBar.class] || [p isKindOfClass:UINavigationBar.class] ||
-            [ancestor containsString:@"TabBar"] || [ancestor hasPrefix:@"AMProbeOverlay"] ||
-            [ancestor hasPrefix:@"AMAIDeadZone"] || [ancestor hasPrefix:@"AMFloatBall"] ||
-            [ancestor hasPrefix:@"AMSettings"]) return NO;
+            [ancestor containsString:@"TabBar"] || AMStringHasPrefix(ancestor, @"AMProbeOverlay") ||
+            AMStringHasPrefix(ancestor, @"AMAIDeadZone") || AMStringHasPrefix(ancestor, @"AMFloatBall") ||
+            AMStringHasPrefix(ancestor, @"AMSettings")) return NO;
     }
     for (NSString *blocked in @[@"RootView", @"MapView", @"MapWidgetContainer", @"TabBar", @"Navigation", @"Transition", @"AMProbeOverlay", @"AMAIDeadZone", @"AMFloatBall", @"AMSettings"])
         if ([name containsString:blocked]) return NO;
@@ -541,7 +559,7 @@ static BOOL AMDebugSafeTargetMode(UIView *v, UIWindow *window, NSString *scope) 
         BOOL content = NO;
         for (UIView *p = v; p && p != window; p = p.superview) {
             NSString *cls = NSStringFromClass(p.class);
-            if ([cls hasPrefix:@"AJX"] || [cls hasPrefix:@"WINAJXCombined"]) { content = YES; break; }
+            if (AMStringHasPrefix(cls, @"AJX") || AMStringHasPrefix(cls, @"WINAJXCombined")) { content = YES; break; }
             if ([cls containsString:@"MapView"] || [cls containsString:@"MapWidgetContainer"]) break;
         }
         if (!content) return NO;
@@ -1658,8 +1676,10 @@ static void AMDiagPublish(NSString *summary, NSString *detail) {
 }
 static void AMScanWindow(UIWindow *window) {
     UIView *root = window.rootViewController.viewIfLoaded;
+    if (!AMCanRunUIWork()) { AMDiagBackgroundSkips++; return; }
     if (!root || !window.isKeyWindow || window.hidden || AMDiagScanRunning) return;
     AMDiagScanRunning = YES;
+    @try {
     double scanStart = AMDiagClock();
     NSUInteger beforeHide = AMDiagSuppressed, beforeRestore = AMDiagRestores;
     NSMutableArray<NSString *> *diagModules = [NSMutableArray array];
@@ -1768,7 +1788,7 @@ static void AMScanWindow(UIWindow *window) {
         if (AMTopRight(v, window) && CGRectGetHeight(r) > CGRectGetWidth(r) * 1.45 && (AMConfirmedCombinedWidget(v, window) || (AMRideWidgetShape(v, window) && AMContainsBothRideLabels(v))))
             AMMark(hits, @"rightTop", v);
         if ((candidates.count < 64 && CGRectGetMidY(r) > CGRectGetHeight(window.bounds) * 0.85 && CGRectGetHeight(r) <= 120 && (AMHasTabAncestor(v) || [name containsString:@"AJX"])) ||
-            (topCandidates.count < 40 && AMTopRight(v, window) && ![name hasPrefix:@"_"])) {
+            (topCandidates.count < 40 && AMTopRight(v, window) && !AMStringHasPrefix(name, @"_"))) {
             NSString *line = [NSString stringWithFormat:@"%@ %.0f,%.0f %.0fx%.0f <%@>", name, r.origin.x, r.origin.y, r.size.width, r.size.height, v.superview ? NSStringFromClass(v.superview.class) : @"-"];
             if (AMTopRight(v, window) && topCandidates.count < 40 && ![topCandidates containsObject:line]) [topCandidates addObject:line];
             else if (candidates.count < 64 && ![candidates containsObject:line]) [candidates addObject:line];
@@ -1778,7 +1798,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.8-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1909,8 +1929,9 @@ static void AMScanWindow(UIWindow *window) {
     [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     AMApplyCollectionCollapseGroups(collapseGroups, window);
-    [report appendFormat:@"布局级折叠: 累计 %lu 个 Cell，尺寸代理缺失 %lu 次\n",
-        (unsigned long)AMDiagCollapsedCells, (unsigned long)AMDiagCollapseHookMisses];
+    [report appendFormat:@"布局级折叠: 累计 %lu 个 Cell，尺寸代理缺失 %lu 次\n退出保护: 后台跳过 %lu 次，过期任务跳过 %lu 次\n",
+        (unsigned long)AMDiagCollapsedCells, (unsigned long)AMDiagCollapseHookMisses,
+        (unsigned long)AMDiagBackgroundSkips, (unsigned long)AMDiagStaleScanSkips];
     [report appendFormat:@"\nAJXLabel=%d AJXContainerView=%d WINTabBar=%d\n", NSClassFromString(@"AJXLabel") != Nil, NSClassFromString(@"AJXContainerView") != Nil, NSClassFromString(@"WINTabBar") != Nil];
     [report appendString:@"\n右上角候选类/坐标 (无用户文本)\n"];
     [report appendString:[topCandidates componentsJoinedByString:@"\n"]];
@@ -1952,7 +1973,9 @@ static void AMScanWindow(UIWindow *window) {
     AMDiagPublish(summary, detail);
     AMLastReport = [report copy];
     AMDiagLog(AMLastReport);
-    AMDiagScanRunning = NO;
+    } @finally {
+        AMDiagScanRunning = NO;
+    }
 }
 
 static void AMHideOrbOnAttach(UIView *view) {
@@ -1971,11 +1994,14 @@ static void AMScheduleScan(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ AMScheduleScan(); }); return;
     }
+    if (!AMCanRunUIWork()) { AMDiagBackgroundSkips++; return; }
     if (AMScanQueued) return;
     AMScanQueued = YES;
     double queuedAt = AMDiagClock();
+    NSUInteger generation=AMRuntimeGeneration;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         AMScanQueued = NO;
+        if (!AMCanRunUIWork() || generation != AMRuntimeGeneration) { AMDiagStaleScanSkips++; return; }
         AMDiagLastQueueDelayMS = MAX(0.0, (AMDiagClock()-queuedAt)*1000.0-1200.0);
         AMDiagMaxQueueDelayMS = MAX(AMDiagMaxQueueDelayMS, AMDiagLastQueueDelayMS);
         AMRefreshEntrypoints();
@@ -2131,7 +2157,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.7-rc1";
+    title.text = @"极简地图 · 0.5.8-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2544,7 +2570,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.8-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2715,7 +2741,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.7-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.8-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2741,7 +2767,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.7-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.5.8-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2921,12 +2947,13 @@ static void AMStartEntrypoints(void) {
 static NSUInteger AMPageScanGeneration;
 static void AMSchedulePageRescans(void) {
     if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ AMSchedulePageRescans(); }); return; }
+    if (!AMCanRunUIWork()) { AMDiagBackgroundSkips++; return; }
     AMScheduleScan();
     if (!AMGet(@"master", YES) || !AMDebugActiveRules().count) return;
     NSUInteger generation = ++AMPageScanGeneration;
     for (NSNumber *delay in @[@0.15, @0.75, @1.6]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation == AMPageScanGeneration && AMGet(@"master", YES)) AMRefreshEntrypoints();
+            if (generation == AMPageScanGeneration && AMGet(@"master", YES) && AMCanRunUIWork()) AMRefreshEntrypoints();
         });
     }
 }
@@ -3202,7 +3229,17 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.7-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.8-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
+    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        AMRuntimeActive=NO; AMRuntimeGeneration++; AMPageScanGeneration++; AMScanQueued=NO;
+    }];
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        AMRuntimeActive=NO; AMRuntimeGeneration++; AMPageScanGeneration++; AMScanQueued=NO;
+    }];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+        AMRuntimeActive=YES; AMRuntimeGeneration++; AMScheduleScan();
+    }];
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();

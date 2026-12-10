@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.8-rc1
+- Watchdog hardening from iPhone .ips evidence: stops UI scans while inactive/backgrounded and invalidates queued work across lifecycle transitions.
+- Adds generation checks to delayed scans/rescans so stale main-thread jobs cannot run after background/termination transitions.
+- Wraps AMScanWindow with @try/@finally so the scan lock is always released.
+- Guards hasPrefix string checks with stable NSString copies instead of trusting transient host objects.
+- Adds runtime counters for background-skipped and stale-skipped scan work.
+
+
 ## 0.5.7-rc1
 - Adds bounded CollectionView layout collapse for hidden AJX module groups that still leave space.
 - Groups matched hidden targets by their live UICollectionViewCell and measures combined covered area.
