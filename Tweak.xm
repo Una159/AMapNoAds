@@ -532,10 +532,10 @@ static BOOL AMDebugSafeTargetMode(UIView *v, UIWindow *window, NSString *scope) 
         NSString *ancestor = NSStringFromClass(p.class);
         if ([p isKindOfClass:UITabBar.class] || [p isKindOfClass:UINavigationBar.class] ||
             [ancestor containsString:@"TabBar"] || [ancestor hasPrefix:@"AMProbeOverlay"] ||
-            [ancestor hasPrefix:@"AMAIDeadZone"] || [ancestor hasPrefix:@"AMFloatBall"] ||
+            [ancestor hasPrefix:@"AMAIDeadZone"] ||
             [ancestor hasPrefix:@"AMSettings"]) return NO;
     }
-    for (NSString *blocked in @[@"RootView", @"MapView", @"MapWidgetContainer", @"TabBar", @"Navigation", @"Transition", @"AMProbeOverlay", @"AMAIDeadZone", @"AMFloatBall", @"AMSettings"])
+    for (NSString *blocked in @[@"RootView", @"MapView", @"MapWidgetContainer", @"TabBar", @"Navigation", @"Transition", @"AMProbeOverlay", @"AMAIDeadZone", @"AMSettings"])
         if ([name containsString:blocked]) return NO;
     CGRect r = AMRect(v, window);
     CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
@@ -1867,7 +1867,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc3\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc4\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         if (AMRetiredBuiltIn(key)) continue;
         BOOL enabled = AMFeatureEnabled(key);
@@ -2187,7 +2187,6 @@ static void AMScheduleScan(void) {
             @{@"key": @"customRulesEnabled", @"title": @"启用已保存自定义规则", @"detail": @"恢复模式默认关闭；规则保留，开启后才应用", @"icon":@"shield"},
             @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告", @"icon":@"bolt.slash"},
             @{@"key": @"liquidGlass", @"title": @"液态玻璃", @"detail": @"设置与点选工具栏；旧系统使用模糊材质", @"icon":@"drop"},
-            @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"可选备用入口；双指长按始终可打开设置", @"icon":@"hand.tap"}
         ]},
         @{@"title": @"内置精简", @"items": @[
             @{@"key": @"orb", @"title": @"隐藏扫街榜悬浮球", @"detail": @"优先移除已确认的悬浮组件", @"icon":@"eye.slash"},
@@ -2226,7 +2225,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.7-rc3";
+    title.text = @"极简地图 · 0.5.7-rc4";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2639,7 +2638,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc3 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.7-rc4 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2761,22 +2760,6 @@ static void AMPresentSettings(UIWindow *window) {
     [top presentViewController:nav animated:YES completion:nil];
 }
 
-@interface AMFloatBall : UIButton
-@end
-@implementation AMFloatBall
-- (void)tap { AMPresentSettings(self.window); }
-- (void)pan:(UIPanGestureRecognizer *)g {
-    UIView *v = g.view;
-    if (!v.superview) return;
-    CGPoint t = [g translationInView:v.superview];
-    CGRect bounds = UIEdgeInsetsInsetRect(v.superview.bounds, v.superview.safeAreaInsets);
-    CGFloat halfW = CGRectGetWidth(v.bounds)/2, halfH = CGRectGetHeight(v.bounds)/2;
-    v.center = CGPointMake(MAX(CGRectGetMinX(bounds)+halfW, MIN(CGRectGetMaxX(bounds)-halfW, v.center.x+t.x)),
-                           MAX(CGRectGetMinY(bounds)+halfH, MIN(CGRectGetMaxY(bounds)-halfH, v.center.y+t.y)));
-    [g setTranslation:CGPointZero inView:v.superview];
-}
-@end
-
 @interface AMEntryGesture : UILongPressGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 @implementation AMEntryGesture
@@ -2830,36 +2813,8 @@ static void AMInstallOnWindowWithScan(UIWindow *win, BOOL scan) {
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
         AMDiagEntryInstalls++;
-        NSLog(@"[AMapNoAds 0.5.7-rc3] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.5.7-rc4] settings gesture installed");
     }
-    if (!win.isKeyWindow) return;
-    AMFloatBall *ball = nil;
-    for (UIView *v in win.subviews) {
-        if ([v isKindOfClass:AMFloatBall.class]) { ball = (AMFloatBall *)v; break; }
-    }
-    if (!AMGet(@"floatingEntry", AMDefault(@"floatingEntry"))) { [ball removeFromSuperview]; return; }
-    if (!ball) {
-        CGFloat side = 46;
-        CGRect safe = UIEdgeInsetsInsetRect(win.bounds, win.safeAreaInsets);
-        ball = [[AMFloatBall alloc] initWithFrame:CGRectMake(MAX(CGRectGetMinX(safe), CGRectGetMaxX(safe)-side-12),
-            CGRectGetMinY(safe)+96, side, side)];
-        ball.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-        ball.backgroundColor = UIColor.clearColor;
-        ball.layer.cornerRadius = side/2;
-        UIVisualEffectView *surface = AMGlassSurface(ball.bounds, side/2);
-        surface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        surface.userInteractionEnabled = NO;
-        [ball insertSubview:surface atIndex:0];
-        ball.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-        [ball setTitle:@"插件" forState:UIControlStateNormal];
-        [ball setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
-        ball.accessibilityLabel = @"AMapNoAds 插件设置";
-        [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
-        [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
-        [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.7-rc3] floating entry installed");
-    }
-    if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
 
 static void AMInstallOnWindow(UIWindow *win) {
@@ -3342,7 +3297,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.7-rc3] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.5.7-rc4] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();

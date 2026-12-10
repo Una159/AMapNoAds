@@ -89,6 +89,10 @@ require("AMDiagTwoFingerBegins" in report and "AMDiagLastSettingsAttempt" in rep
 require('#import "AMNDiag.h"' not in SOURCE,
         "diagnostic report should not depend on an external AMNDiag header")
 
+require("AMFloatBall" not in SOURCE and "floatingEntry" not in SOURCE
+        and "gesture.numberOfTouchesRequired = 2;" in install_window,
+        "floating shortcut must stay removed without dropping two-finger entry")
+
 # Guard against accidental return to aggressive periodic scanning.
 require("NSTimer scheduledTimerWithTimeInterval:0." not in SOURCE,
         "sub-second periodic scanner detected")
