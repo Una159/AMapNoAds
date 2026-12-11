@@ -10,6 +10,7 @@
 #import "Sources/AMScanMetrics.h"
 #import "Sources/AMMutationPolicy.h"
 #import "Sources/AMCollectionCollapse.h"
+#import "Sources/AMMutationPlan.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -1635,7 +1636,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.2-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.3-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1737,21 +1738,29 @@ static void AMScanWindow(UIWindow *window) {
             AMRestoreView(v);
         }
     }
+    // Compile all matched UI changes into one deterministic mutation plan.
+    // Exact host widgets outrank rule detach, which outranks ordinary suppression.
+    NSMutableSet<UIView *> *exactDetachViews=[NSMutableSet set];
     for (UIView *v in desired) {
-        // 仅移除 17.06.0 已验证的底层地图组件，不动地图、导航容器或底栏数据。
         BOOL exactWidget = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"17.06.0"] &&
             [NSStringFromClass(v.class) isEqualToString:@"WINAJXCombinedWidgetView"] &&
             [NSStringFromClass(v.superview.class) isEqualToString:@"MapWidgetContainerView"];
-        if (exactWidget && [hits[@"orb"] containsObject:v] && AMFeatureEnabled(@"orb") && AMConfirmedRankOrb(v, window)) {
-            AMRemoveWidget(v, @"orb");
-        } else if (exactWidget && [hits[@"rightTop"] containsObject:v] && AMFeatureEnabled(@"rightTop") && AMConfirmedCombinedWidget(v, window)) {
-            AMRemoveWidget(v, @"rightTop");
-        } else if ([debugDetach objectForKey:v]) {
-            AMRemoveWidget(v, [debugDetach objectForKey:v]);
+        BOOL exactOrb = exactWidget && [hits[@"orb"] containsObject:v] && AMFeatureEnabled(@"orb") && AMConfirmedRankOrb(v, window);
+        BOOL exactRight = exactWidget && [hits[@"rightTop"] containsObject:v] && AMFeatureEnabled(@"rightTop") && AMConfirmedCombinedWidget(v, window);
+        if (exactOrb || exactRight) [exactDetachViews addObject:v];
+    }
+    AMMutationPlan *mutationPlan=AMMutationPlanBuild(desired, debugDetach, exactDetachViews);
+    for (AMMutationIntent *intent in mutationPlan.intents) {
+        UIView *v=intent.view;
+        if (!v || v.window!=window) continue;
+        if (intent.action==AMMutationActionDetach) {
+            NSString *feature=[intent.reason hasPrefix:@"rule:"] ? [intent.reason substringFromIndex:5] : @"host:exact-widget";
+            AMRemoveWidget(v, feature);
         } else {
             AMSuppressView(v);
         }
     }
+    [report appendFormat:@"变更计划: %@\n", AMMutationPlanCompactSummary(mutationPlan)];
     NSUInteger removedOrb = 0, removedRight = 0, blockedAI = 0, hiddenAI = 0;
     for (UIView *v in hits[@"aiVoice"]) {
         if (v.hidden) hiddenAI++;
@@ -2000,7 +2009,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.6.2-rc1";
+    title.text = @"极简地图 · 0.6.3-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2413,7 +2422,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.2-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.3-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2584,7 +2593,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.6.2-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.6.3-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2610,7 +2619,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.6.2-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.6.3-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3074,7 +3083,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.6.2-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.6.3-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     AMLifecycleInstall(^{
         AMScheduleScan();
     });

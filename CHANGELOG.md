@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.3-rc1
+- Adds AMMutationPlan as a deterministic page-level mutation planning layer.
+- Coalesces matched views before mutation so the same live view is not processed repeatedly by overlapping feature/rule paths.
+- Defines explicit mutation precedence: exact verified host-widget detach > rule detach > ordinary suppression.
+- Keeps matching/diagnostics separate from mutation execution, preparing later AJX/model-source filtering without rewriting the scan loop.
+- Skips stale intents whose views are no longer attached to the current window.
+
+
 ## 0.6.2-rc1
 - Makes collection collapse state reversible with per-scan reconciliation.
 - Restores obsolete collapsed index paths when a rule is disabled, the visible page changes, or a reusable cell/index path is no longer a current collapse target.
