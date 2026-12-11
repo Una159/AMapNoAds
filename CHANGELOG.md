@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0-rc1
+- Begins release-candidate hardening with AMSafetyController.
+- Detects severe/continuous scan latency and repeated page regressions, then degrades expensive custom governance before core map UI is affected.
+- Degraded mode reduces the active custom-rule budget to 6 and suspends page-aware aggressive whole-cell promotion.
+- Recovery mode restores a bounded budget of 10 first; normal mode returns only after a sustained healthy streak.
+- Existing source-level promotion filtering, protected homepage core UI, lifecycle watchdog gates and native compact tab bar remain available while custom governance is degraded.
+- Adds normal/degraded/recovery state and transition counters to device diagnostics.
+- Safety state is process-local and resets on launch; no destructive rule migration or persistent lockout.
+
+
 ## 0.8.1-rc1
 - Adds AMLightScan, the first true stable-page fast path.
 - Stable pages validate existing bound rule targets before traversing the full host view tree.

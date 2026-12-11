@@ -5,7 +5,7 @@ THEOS_PACKAGE_SCHEME ?= rootless
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = AMapNoAds
-AMapNoAds_FILES = Tweak.xm Sources/AMRuleRuntime.m Sources/AMLifecycleGate.m Sources/AMScanMetrics.m Sources/AMMutationPolicy.m Sources/AMCollectionCollapse.m Sources/AMMutationPlan.m Sources/AMModelFilter.m Sources/AMPageConvergence.m Sources/AMRuleHealth.m Sources/AMConvergenceController.m Sources/AMLightScan.m
+AMapNoAds_FILES = Tweak.xm Sources/AMRuleRuntime.m Sources/AMLifecycleGate.m Sources/AMScanMetrics.m Sources/AMMutationPolicy.m Sources/AMCollectionCollapse.m Sources/AMMutationPlan.m Sources/AMModelFilter.m Sources/AMPageConvergence.m Sources/AMRuleHealth.m Sources/AMConvergenceController.m Sources/AMLightScan.m Sources/AMSafetyController.m
 AMapNoAds_CFLAGS = -fobjc-arc -Wall
 AMapNoAds_FRAMEWORKS = Foundation UIKit
 
