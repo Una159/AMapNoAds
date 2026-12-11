@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1-rc1
+- Adds an in-app RC preflight that reports host identity, verified AMap version, lifecycle state, native WINTabBar availability, saved-rule count and current safety state.
+- Adds a dedicated release-preflight row to the existing native settings page rather than creating another floating UI.
+- Full diagnostics can be copied directly from preflight and now start with the build version plus compact preflight state.
+- Adds one-tap safe runtime recovery: resets process-local safety/convergence learning, cancels preview state and disables custom saved rules without deleting them.
+- Safe recovery preserves all saved rules and built-in configuration so troubleshooting is reversible.
+- Keeps the two-finger long-press settings entry and existing diagnostic/debug tools.
+
+
 ## 0.9.0-rc1
 - Begins release-candidate hardening with AMSafetyController.
 - Detects severe/continuous scan latency and repeated page regressions, then degrades expensive custom governance before core map UI is affected.
