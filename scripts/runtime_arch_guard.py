@@ -22,6 +22,12 @@ MODULES = {
     "metrics_m": ROOT / "Sources" / "AMScanMetrics.m",
     "mutation_h": ROOT / "Sources" / "AMMutationPolicy.h",
     "mutation_m": ROOT / "Sources" / "AMMutationPolicy.m",
+    "collapse_h": ROOT / "Sources" / "AMCollectionCollapse.h",
+    "collapse_m": ROOT / "Sources" / "AMCollectionCollapse.m",
+    "plan_h": ROOT / "Sources" / "AMMutationPlan.h",
+    "plan_m": ROOT / "Sources" / "AMMutationPlan.m",
+    "filter_h": ROOT / "Sources" / "AMModelFilter.h",
+    "filter_m": ROOT / "Sources" / "AMModelFilter.m",
 }
 
 errors = []
@@ -51,6 +57,9 @@ for source in (
     "Sources/AMLifecycleGate.m",
     "Sources/AMScanMetrics.m",
     "Sources/AMMutationPolicy.m",
+    "Sources/AMCollectionCollapse.m",
+    "Sources/AMMutationPlan.m",
+    "Sources/AMModelFilter.m",
 ):
     require(source in MAKEFILE, f"Makefile does not compile {source}")
 
@@ -60,6 +69,9 @@ for header in (
     '#import "Sources/AMLifecycleGate.h"',
     '#import "Sources/AMScanMetrics.h"',
     '#import "Sources/AMMutationPolicy.h"',
+    '#import "Sources/AMCollectionCollapse.h"',
+    '#import "Sources/AMMutationPlan.h"',
+    '#import "Sources/AMModelFilter.h"',
 ):
     require(header in TWEAK, f"Tweak.xm missing {header}")
 
@@ -149,6 +161,31 @@ require(
     "AMMutationInsideReusableCell" in mutation and
     "AMMutationRiskLevelBlocked" in mutation,
     "mutation policy does not contain reusable-cell/risk gating",
+)
+
+
+collapse = content("collapse_m")
+plan = content("plan_m")
+model_filter = content("filter_m")
+
+require(
+    "AMCollapseReconcileCandidates" in TWEAK and
+    "AMCollapseReconcileCandidates" in collapse,
+    "collection collapse reconciliation is not integrated",
+)
+require(
+    "AMMutationPlanBuild" in TWEAK and
+    "AMMutationActionDetach" in plan,
+    "deterministic mutation planning is not integrated",
+)
+require(
+    "AMModelFilterEvaluate" in TWEAK and
+    "WINWidgetViewItemModel" in model_filter,
+    "source-level model filtering is not integrated",
+)
+require(
+    'isEqualToString:@"17.06.0"' in model_filter,
+    "model filter is not pinned to the verified host version",
 )
 
 # Guard against obvious accidental source bloat in the main Logos translation unit.
