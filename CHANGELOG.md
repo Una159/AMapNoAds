@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1-rc1
+- Adds AMPageConvergence, a page-aware convergence policy for turning repeated rule evidence into whole-cell layout collapse.
+- Hard-protects the verified homepage quick-action core card using a tolerant geometry band instead of a brittle exact frame.
+- Allows homepage cleanup only below the protected core region and promotes repeated/high-coverage rule hits to reusable-cell collapse.
+- Uses stronger page semantics on Mine: repeated rules in the same reasonable card can promote the entire card to collapse even when nested AJX layers individually cover less than the generic threshold.
+- Keeps all promotion reversible through AMCollapseReconcileCandidates; no collection data-source deletion and no saved-rule deletion.
+- Extends diagnostics with protected/cleanup/promoted/rejected convergence counters to measure whether historical gap=1/gap=6 cases are actually closing.
+
+
 ## 0.7.0-rc1
 - Starts the product-focused convergence phase instead of further micro-refactors.
 - Adds AMModelFilter and moves verified WINWidgetViewItemModel promotion decisions to a source-level filter before rendering.
