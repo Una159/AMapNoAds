@@ -9,6 +9,7 @@
 #import "Sources/AMLifecycleGate.h"
 #import "Sources/AMScanMetrics.h"
 #import "Sources/AMMutationPolicy.h"
+#import "Sources/AMCollectionCollapse.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -1450,94 +1451,6 @@ static BOOL AMBlockWidgetAction(UIView *view) {
     return NO;
 }
 
-static NSMapTable<UICollectionView *, NSMutableSet<NSIndexPath *> *> *AMCollapsedCollectionItems;
-static NSMutableDictionary<NSString *, NSValue *> *AMCollapseOriginalIMPs;
-static NSMutableSet<NSString *> *AMCollapseHookedClasses;
-static NSUInteger AMDiagCollapsedCells, AMDiagCollapseHookMisses;
-
-static CGSize AMCollapseSizeHook(id delegate, SEL cmd, UICollectionView *collectionView, UICollectionViewLayout *layout, NSIndexPath *indexPath) {
-    NSString *className=NSStringFromClass([delegate class]);
-    IMP original=(IMP)[AMCollapseOriginalIMPs[className] pointerValue];
-    CGSize size=CGSizeZero;
-    if (original) size=((CGSize (*)(id,SEL,UICollectionView *,UICollectionViewLayout *,NSIndexPath *))original)(delegate,cmd,collectionView,layout,indexPath);
-    else if ([layout isKindOfClass:UICollectionViewFlowLayout.class]) size=((UICollectionViewFlowLayout *)layout).itemSize;
-    NSMutableSet *collapsed=[AMCollapsedCollectionItems objectForKey:collectionView];
-    if ([collapsed containsObject:indexPath]) {
-        size.height=0.5;
-        return size;
-    }
-    return size;
-}
-
-static BOOL AMEnsureCollectionCollapseHook(UICollectionView *collectionView) {
-    id delegate=collectionView.delegate;
-    if (!delegate) return NO;
-    Class cls=[delegate class];
-    NSString *name=NSStringFromClass(cls);
-    if ([AMCollapseHookedClasses containsObject:name]) return YES;
-    SEL sel=@selector(collectionView:layout:sizeForItemAtIndexPath:);
-    Method method=class_getInstanceMethod(cls, sel);
-    if (!method) { AMDiagCollapseHookMisses++; return NO; }
-    IMP original=method_getImplementation(method);
-    const char *types=method_getTypeEncoding(method);
-    // If inherited, materialize the method on this concrete delegate class before replacing it.
-    class_addMethod(cls, sel, original, types);
-    method=class_getInstanceMethod(cls, sel);
-    if (!AMCollapseOriginalIMPs) AMCollapseOriginalIMPs=[NSMutableDictionary dictionary];
-    if (!AMCollapseHookedClasses) AMCollapseHookedClasses=[NSMutableSet set];
-    AMCollapseOriginalIMPs[name]=[NSValue valueWithPointer:(const void *)method_getImplementation(method)];
-    method_setImplementation(method, (IMP)AMCollapseSizeHook);
-    [AMCollapseHookedClasses addObject:name];
-    return YES;
-}
-
-static UICollectionViewCell *AMCollectionCellAncestor(UIView *view, UIWindow *window, UICollectionView **collectionOut, NSIndexPath **indexOut) {
-    UICollectionViewCell *cell=nil;
-    for (UIView *p=view; p && p!=window; p=p.superview) {
-        if ([p isKindOfClass:UICollectionViewCell.class]) { cell=(UICollectionViewCell *)p; break; }
-        if ([p isKindOfClass:UITableViewCell.class]) return nil;
-    }
-    if (!cell) return nil;
-    UICollectionView *collection=nil;
-    for (UIView *p=cell.superview; p && p!=window; p=p.superview)
-        if ([p isKindOfClass:UICollectionView.class]) { collection=(UICollectionView *)p; break; }
-    NSIndexPath *index=collection ? [collection indexPathForCell:cell] : nil;
-    if (!collection || !index) return nil;
-    if (collectionOut) *collectionOut=collection;
-    if (indexOut) *indexOut=index;
-    return cell;
-}
-
-static void AMApplyCollectionCollapseGroups(NSDictionary<NSValue *, NSDictionary *> *groups, UIWindow *window) {
-    if (!AMCollapsedCollectionItems) AMCollapsedCollectionItems=[NSMapTable weakToStrongObjectsMapTable];
-    NSMutableSet<UICollectionView *> *touched=[NSMutableSet set];
-    for (NSValue *key in groups) {
-        NSDictionary *group=groups[key];
-        UICollectionView *collection=group[@"collection"];
-        UICollectionViewCell *cell=[key nonretainedObjectValue];
-        NSIndexPath *index=group[@"index"];
-        if (!collection || !cell || !index || cell.window!=window) continue;
-        NSUInteger count=[group[@"count"] unsignedIntegerValue];
-        CGFloat covered=[group[@"covered"] doubleValue];
-        CGFloat area=MAX(1.0, CGRectGetWidth(cell.bounds)*CGRectGetHeight(cell.bounds));
-        CGFloat ratio=MIN(1.0, covered/area);
-        BOOL collapse=(count>=3 && ratio>=0.52) || (count==1 && ratio>=0.82);
-        NSMutableSet *set=[AMCollapsedCollectionItems objectForKey:collection];
-        if (!set) { set=[NSMutableSet set]; [AMCollapsedCollectionItems setObject:set forKey:collection]; }
-        [touched addObject:collection];
-        if (!collapse || !AMEnsureCollectionCollapseHook(collection)) continue;
-        if (![set containsObject:index]) {
-            [set addObject:index];
-            AMDiagCollapsedCells++;
-        }
-    }
-    // Only current visible collections are refreshed; no forced reload/data-source mutation.
-    for (UICollectionView *collection in touched) {
-        [collection.collectionViewLayout invalidateLayout];
-        [collection setNeedsLayout];
-    }
-}
-
 // Snapshot structure from the existing scan. No new tree search, layout or hit-testing.
 static NSMapTable<NSString *, UIView *> *AMDiagPreviousTargets;
 static NSMutableSet<NSString *> *AMDiagSeenRules;
@@ -1607,7 +1520,7 @@ static void AMScanWindow(UIWindow *window) {
     NSMutableArray<NSString *> *diagModules = [NSMutableArray array];
     NSMutableArray<NSString *> *diagRules = [NSMutableArray array];
     NSMutableDictionary<NSString *, UIView *> *diagMatched = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSValue *, NSMutableDictionary *> *collapseGroups=[NSMutableDictionary dictionary];
+    NSMutableDictionary<NSValue *, AMCollapseCandidate *> *collapseGroups=[NSMutableDictionary dictionary];
     NSUInteger diagVisibleCells = 0, diagVisibleImages = 0, diagReappeared = 0, diagReplaced = 0;
     if (!AMHiddenViews) AMHiddenViews = [NSMapTable weakToStrongObjectsMapTable];
     AMRestoreRemovedWidgets();
@@ -1722,7 +1635,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.0-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.1-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1778,21 +1691,23 @@ static void AMScanWindow(UIWindow *window) {
                 upgrades[ruleID] = updated;
             }
         }
-        UICollectionView *collapseCollection=nil;
-        NSIndexPath *collapseIndex=nil;
-        UICollectionViewCell *collapseCell=AMCollectionCellAncestor(candidate, window, &collapseCollection, &collapseIndex);
-        if (collapseCell && collapseCollection && collapseIndex) {
-            NSValue *cellKey=[NSValue valueWithNonretainedObject:collapseCell];
-            NSMutableDictionary *group=collapseGroups[cellKey];
-            if (!group) {
-                group=[@{@"collection":collapseCollection, @"index":collapseIndex, @"count":@0, @"covered":@0.0} mutableCopy];
-                collapseGroups[cellKey]=group;
+        AMCollapseCandidate *collapseCandidate=nil;
+        UICollectionViewCell *collapseCell=nil;
+        for (UIView *p=candidate; p && p!=window; p=p.superview) {
+            if ([p isKindOfClass:UICollectionViewCell.class]) {
+                collapseCell=(UICollectionViewCell *)p;
+                break;
             }
-            CGRect cellRect=[collapseCell convertRect:collapseCell.bounds toView:window];
-            CGRect candidateRect=CGRectIntersection(AMRect(candidate, window), cellRect);
-            CGFloat covered=CGRectIsNull(candidateRect)?0.0:CGRectGetWidth(candidateRect)*CGRectGetHeight(candidateRect);
-            group[@"count"]=@([group[@"count"] unsignedIntegerValue]+1);
-            group[@"covered"]=@([group[@"covered"] doubleValue]+covered);
+            if ([p isKindOfClass:UITableViewCell.class]) break;
+        }
+        if (collapseCell) {
+            NSValue *cellKey=[NSValue valueWithNonretainedObject:collapseCell];
+            collapseCandidate=collapseGroups[cellKey];
+            if (!collapseCandidate) {
+                collapseCandidate=AMCollapseCandidateCreate(candidate, window);
+                if (collapseCandidate) collapseGroups[cellKey]=collapseCandidate;
+            }
+            if (collapseCandidate) AMCollapseCandidateAccumulate(collapseCandidate, candidate, window);
         }
         [desired addObject:candidate];
         debugApplied++;
@@ -1852,9 +1767,12 @@ static void AMScanWindow(UIWindow *window) {
     [report appendFormat:@"AI 透明触控隔离层实际接收 %lu 次\n", (unsigned long)AMAIDeadZoneHits];
     [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
-    AMApplyCollectionCollapseGroups(collapseGroups, window);
-    [report appendFormat:@"布局级折叠: 累计 %lu 个 Cell，尺寸代理缺失 %lu 次\n退出保护: 后台跳过 %lu 次，过期任务跳过 %lu 次\n",
-        (unsigned long)AMDiagCollapsedCells, (unsigned long)AMDiagCollapseHookMisses,
+    NSArray<AMCollapseCandidate *> *collapseCandidates=collapseGroups.allValues;
+    for (AMCollapseCandidate *collapseCandidate in collapseCandidates) AMCollapseCandidateFinalize(collapseCandidate);
+    AMCollapseApplyCandidates(collapseCandidates);
+    NSDictionary *collapseDiag=AMCollapseDiagnostics();
+    [report appendFormat:@"布局级折叠: %@\n退出保护: 后台跳过 %lu 次，过期任务跳过 %lu 次\n",
+        AMCollapseCompactSummary(),
         (unsigned long)AMLifecycleBackgroundSkipCount(), (unsigned long)AMLifecycleStaleSkipCount()];
     [report appendFormat:@"\nAJXLabel=%d AJXContainerView=%d WINTabBar=%d\n", NSClassFromString(@"AJXLabel") != Nil, NSClassFromString(@"AJXContainerView") != Nil, NSClassFromString(@"WINTabBar") != Nil];
     [report appendString:@"\n右上角候选类/坐标 (无用户文本)\n"];
@@ -2082,7 +2000,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.6.0-rc1";
+    title.text = @"极简地图 · 0.6.1-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2495,7 +2413,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.0-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.1-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2666,7 +2584,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.6.0-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.6.1-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2692,7 +2610,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.6.0-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.6.1-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3156,7 +3074,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.6.0-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.6.1-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     AMLifecycleInstall(^{
         AMScheduleScan();
     });

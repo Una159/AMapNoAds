@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1-rc1
+- Replaces the inline collection-collapse implementation with AMCollectionCollapse.
+- Uses union coverage for nested AJX rule hits so overlapping child/container matches do not inflate the Cell coverage ratio.
+- Supports two bounded collapse backends: the existing collection delegate size callback and a custom-layout item-attributes backend.
+- The layout backend only patches a concrete non-UIKit UICollectionViewLayout subclass and returns copied attributes instead of mutating host-cached attributes in place.
+- Keeps collection data sources untouched: no item deletion, reloadData, or reusable-cell removal.
+- Adds collapse diagnostics for candidates, eligibility, applied cells, backend hooks, misses and coverage rejection.
+- Preserves the existing homepage/core-card and native tab-bar safety boundaries.
+
+
 ## 0.6.0-rc1
 - Starts runtime modularization: rule planning, lifecycle gating and scan metrics move out of the monolithic Logos file into dedicated Sources modules.
 - Replaces the per-view × all-rules hot loop with a compiled first-class rule index. Each scanned view evaluates only rules whose path[0] matches its runtime class, plus a bounded legacy wildcard bucket.
