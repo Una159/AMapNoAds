@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0-rc1
+- Starts the product-focused convergence phase instead of further micro-refactors.
+- Adds AMModelFilter and moves verified WINWidgetViewItemModel promotion decisions to a source-level filter before rendering.
+- Filters exact invite/rank promotion models and bounded generic promotion labels on AMap 17.06.0 only; unknown versions/classes fail open.
+- Keeps UI mutation as fallback while the model filter removes supported promotional items before they become visible widgets.
+- Integrates source-filter diagnostics with mutation-plan and collection-collapse diagnostics.
+- Adds explicit homepage and Mine-page convergence telemetry so device logs show whether remaining gaps are model, mutation, or layout problems.
+- Keeps the homepage core card protected and preserves the native compact Liquid Glass tab bar.
+- Retains reversible collapse reconciliation and saved-rule data without destructive migration.
+
+
 ## 0.6.3-rc1
 - Adds AMMutationPlan as a deterministic page-level mutation planning layer.
 - Coalesces matched views before mutation so the same live view is not processed repeatedly by overlapping feature/rule paths.

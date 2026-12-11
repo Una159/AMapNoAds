@@ -11,6 +11,7 @@
 #import "Sources/AMMutationPolicy.h"
 #import "Sources/AMCollectionCollapse.h"
 #import "Sources/AMMutationPlan.h"
+#import "Sources/AMModelFilter.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -103,7 +104,7 @@ static BOOL AMCanRunUIWork(void) {
 
 static BOOL AMDefault(NSString *key) {
     // 未真机验证的首页隐藏功能默认关闭。
-    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || AMStringHasPrefix(key, @"group.") || [key isEqualToString:@"liquidGlass"];
+    return [key isEqualToString:@"master"] || [key isEqualToString:@"splash"] || AMStringHasPrefix(key, @"group.") || [key isEqualToString:@"liquidGlass"] || [key isEqualToString:@"promotionSourceFilter"];
 }
 
 static BOOL AMAutoApplyDiagnosticTargets(void) {
@@ -1433,14 +1434,14 @@ static BOOL AMRideWidgetShape(UIView *v, UIWindow *window) {
 
 // 源头可见性过滤只认确切推广文案，不对邀请业务管理器或整个 widget 类型动手。
 static BOOL AMBlockPromoModel(id model) {
-    if (![NSThread isMainThread] || ![AMDebugVersion() isEqualToString:@"17.06.0"] ||
-        ![NSStringFromClass([model class]) isEqualToString:@"WINWidgetViewItemModel"]) return NO;
-    for (NSString *key in @[@"text", @"titleText", @"widgetDescription"]) {
-        id value = AMReadObject(model, key);
-        if (AMFeatureEnabled(@"invite") && AMTermMatches(value, AMKnownInviteText())) return YES;
-        if (AMFeatureEnabled(@"orb") && AMTermMatches(value, [NSSet setWithArray:@[@"扫街榜2026", @"扫街榜 2026", @"高德扫街榜"]])) return YES;
-    }
-    return NO;
+    AMModelFilterDecision *decision=AMModelFilterEvaluate(
+        model,
+        AMDebugVersion(),
+        AMFeatureEnabled(@"invite"),
+        AMFeatureEnabled(@"orb"),
+        AMGet(@"promotionSourceFilter", YES)
+    );
+    return decision.blocked;
 }
 static BOOL AMBlockWidgetAction(UIView *view) {
     if (![NSThread isMainThread] || !view.window.isKeyWindow) return NO;
@@ -1636,7 +1637,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.3-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.0-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1761,6 +1762,13 @@ static void AMScanWindow(UIWindow *window) {
         }
     }
     [report appendFormat:@"变更计划: %@\n", AMMutationPlanCompactSummary(mutationPlan)];
+    if ([debugTab isEqual:@0]) {
+        [report appendFormat:@"首页收口: collapseCandidates=%lu exactDetach=%lu protectedCore=1\n",
+            (unsigned long)collapseGroups.count,(unsigned long)exactDetachViews.count];
+    } else if ([debugTab isEqual:@4]) {
+        [report appendFormat:@"我的页收口: collapseCandidates=%lu activeRules=%lu\n",
+            (unsigned long)collapseGroups.count,(unsigned long)eligibleRules.count];
+    }
     NSUInteger removedOrb = 0, removedRight = 0, blockedAI = 0, hiddenAI = 0;
     for (UIView *v in hits[@"aiVoice"]) {
         if (v.hidden) hiddenAI++;
@@ -1774,7 +1782,7 @@ static void AMScanWindow(UIWindow *window) {
     [report appendFormat:@"\n已移出层级: orb=%lu rightTop=%lu\nAI 原生/系统绘制层匹配: %lu\nAI 已隐藏: %lu，禁用交互: %lu\n", (unsigned long)removedOrb, (unsigned long)removedRight, (unsigned long)nativeAILayers, (unsigned long)hiddenAI, (unsigned long)blockedAI];
     [report appendFormat:@"原生底栏重排钩子=%d，已重排底栏数=%lu\n", AMAICompactHooks, (unsigned long)compactBars];
     [report appendFormat:@"AI 透明触控隔离层实际接收 %lu 次\n", (unsigned long)AMAIDeadZoneHits];
-    [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits];
+    [report appendFormat:@"AI 原生事件钩子：item=%d bar=%d，实际拦截 %lu 次\n地图组件模型钩子：%d，推广过滤 %lu 次，点击拦截 %lu 次\n模型源头过滤: %@\n", AMAIItemHooks, AMAIBarHooks, (unsigned long)AMAIActionHits, AMWidgetModelHooks, (unsigned long)AMModelFilterHits, (unsigned long)AMWidgetActionHits, AMModelFilterCompactSummary()];
     [report appendFormat:@"\n开屏钩子: %d/%d，拦截累计 %lu 次\n扫街榜 attach 累计: %lu 次\n窗口: %.0fx%.0f\n", AMSplashPresenterInstalled, AMSplashViewInstalled, (unsigned long)AMSplashHits, (unsigned long)AMOrbAttachHits, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<AMCollapseCandidate *> *collapseCandidates=collapseGroups.allValues;
     for (AMCollapseCandidate *collapseCandidate in collapseCandidates) AMCollapseCandidateFinalize(collapseCandidate);
@@ -2009,7 +2017,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.6.3-rc1";
+    title.text = @"极简地图 · 0.7.0-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2422,7 +2430,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.3-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.0-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2593,7 +2601,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.6.3-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.7.0-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2619,7 +2627,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.6.3-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.7.0-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3083,7 +3091,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.6.3-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.7.0-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     AMLifecycleInstall(^{
         AMScheduleScan();
     });
