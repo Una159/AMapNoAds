@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1-rc1
+- Adds AMLightScan, the first true stable-page fast path.
+- Stable pages validate existing bound rule targets before traversing the full host view tree.
+- A stale target, reusable-cell mismatch, detached view or host-reopened hidden target immediately escalates back to the complete scanner.
+- Light scans do not mutate new host views and never replace the full scanner while page state is uncertain.
+- Records accepted/escalated/stale/reopened light-scan diagnostics alongside convergence and rule-health telemetry.
+- Keeps preview/debug targeting on the full scan path so interactive diagnostics remain exact.
+- Reduces repeated thousand-view traversal only after four clean convergence scans.
+
+
 ## 0.8.0-rc1
 - Introduces AMConvergenceController as the product-level runtime coordinator for page cleanup.
 - Learns per-tab convergence from residual gaps, target reappearance, view replacement, scan latency and mutation volume.
