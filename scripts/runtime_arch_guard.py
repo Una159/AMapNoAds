@@ -67,9 +67,24 @@ require(
     "rulesForClassName:name" in TWEAK,
     "scan loop is not selecting rules by runtime class",
 )
+scan_start = TWEAK.find("for (; cursor < pending.count")
+scan_end = TWEAK.find("// 若扫描触及上限", scan_start)
+scan_hot_path = (
+    TWEAK[scan_start:scan_end]
+    if scan_start >= 0 and scan_end > scan_start
+    else ""
+)
 require(
-    "for (NSDictionary *rule in eligibleRules)" not in TWEAK,
+    bool(scan_hot_path),
+    "could not isolate the main view-scan hot path",
+)
+require(
+    "for (NSDictionary *rule in eligibleRules)" not in scan_hot_path,
     "all-selected-rules hot loop returned to the view scan",
+)
+require(
+    "rulesForClassName:name" in scan_hot_path,
+    "main view-scan hot path is not using the compiled class index",
 )
 require(
     "rulesByFirstClass" in rule and "wildcardRules" in rule,
