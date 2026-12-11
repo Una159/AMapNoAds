@@ -26,6 +26,7 @@ jobs:
       - name: Release quality gates
         run: |
           python3 scripts/release_guard.py
+          python3 scripts/runtime_arch_guard.py
           python3 -m unittest discover -s tests -p 'test_*.py' -v
           python3 - <<'PY'
           from pathlib import Path

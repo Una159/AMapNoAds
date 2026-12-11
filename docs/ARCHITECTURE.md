@@ -155,3 +155,52 @@ A release therefore requires two independent layers:
 2. **Device regression** — launch, tab switching, scrolling, navigation, background/foreground, rollback and crash/watchdog checks.
 
 See [RELEASE.md](RELEASE.md).
+
+
+## 0.6 runtime modules
+
+The 0.6 line starts moving hot-path infrastructure out of `Tweak.xm`.
+
+### `Sources/AMRuleRuntime`
+
+The rule engine builds an immutable runtime plan after eligibility filtering, deduplication and budget selection. The plan contains:
+
+- selected rules;
+- a map keyed by the first runtime class in `path[0]`;
+- a bounded wildcard bucket for malformed/legacy rules;
+- selection diagnostics.
+
+The scan loop asks the plan for rules matching the current view class instead of evaluating every selected rule against every view.
+
+The dominant matching shape changes from approximately:
+
+```text
+views × selectedRules
+```
+
+toward:
+
+```text
+views × rulesForCurrentClass
+```
+
+This does not alter saved rules and therefore remains rollback-friendly.
+
+### `Sources/AMLifecycleGate`
+
+Owns the host-active state, lifecycle generation and skipped-work counters.
+
+Every delayed scan captures the current generation. Background/resign-active transitions advance the generation, making stale delayed work fail closed before touching UI.
+
+### `Sources/AMScanMetrics`
+
+Maintains a bounded 32-sample latency window per tab and calculates:
+
+- EWMA;
+- p50;
+- p95;
+- peak latency;
+- slow-scan count;
+- budget reduction/restoration transitions.
+
+Slow scans reduce the runtime rule budget immediately. Restoring the larger budget requires both a healthy current scan and a healthy recent p95, preventing budget oscillation.

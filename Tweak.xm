@@ -5,6 +5,9 @@
 #import <substrate.h>
 #import <string.h>
 #import <CommonCrypto/CommonDigest.h>
+#import "Sources/AMRuleRuntime.h"
+#import "Sources/AMLifecycleGate.h"
+#import "Sources/AMScanMetrics.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -83,10 +86,6 @@ static void AMSet(NSString *k, BOOL val) {
     [defaults setBool:val forKey:AMKey(k)];
 }
 
-static BOOL AMRuntimeActive = YES;
-static NSUInteger AMRuntimeGeneration = 1;
-static NSUInteger AMDiagBackgroundSkips, AMDiagStaleScanSkips;
-
 static NSString *AMStableString(id value) {
     if (![value isKindOfClass:NSString.class]) return nil;
     return [(NSString *)value copy];
@@ -96,9 +95,7 @@ static BOOL AMStringHasPrefix(id value, NSString *prefix) {
     return stable.length && [prefix isKindOfClass:NSString.class] && [stable hasPrefix:prefix];
 }
 static BOOL AMCanRunUIWork(void) {
-    if (!AMRuntimeActive) return NO;
-    UIApplication *app=UIApplication.sharedApplication;
-    return app.applicationState == UIApplicationStateActive;
+    return AMLifecycleCanRunUIWork();
 }
 
 static BOOL AMDefault(NSString *key) {
@@ -228,64 +225,6 @@ static NSArray<NSDictionary *> *AMDebugActiveRules(void) {
     return [saved arrayByAddingObject:AMDebugPreview];
 }
 
-static NSString *AMDebugRuntimeRuleKey(NSDictionary *rule) {
-    NSArray *geometry = [rule[@"geometry"] isKindOfClass:NSArray.class] ? rule[@"geometry"] : @[];
-    NSMutableArray *q = [NSMutableArray array];
-    for (NSUInteger i=0; i<MIN((NSUInteger)4, geometry.count); i++)
-        [q addObject:@(llround([geometry[i] doubleValue] * 100.0))];
-    NSString *first = [rule[@"path"] isKindOfClass:NSArray.class] ? [rule[@"path"] firstObject] : @"";
-    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@",
-        rule[@"tab"] ?: @(-1), rule[@"group"] ?: @"-", rule[@"scope"] ?: @"-",
-        rule[@"mode"] ?: @"hide", first ?: @"-", rule[@"sourceKey"] ?: @"-", q];
-}
-static NSInteger AMDebugRulePriority(NSDictionary *rule) {
-    NSInteger p = [rule[@"selectorVersion"] integerValue] >= 2 ? 1000 : 0;
-    if ([rule[@"stable"] isKindOfClass:NSDictionary.class]) p += 300;
-    if ([rule[@"sourceKey"] isKindOfClass:NSString.class]) p += 120;
-    p += MIN(99, MAX(0, [rule[@"confidence"] integerValue]));
-    if ([rule[@"id"] isEqual:AMDebugPreview[@"id"]]) p += 5000;
-    return p;
-}
-static NSArray<NSDictionary *> *AMDebugBudgetRules(NSArray<NSDictionary *> *rules, NSUInteger budget,
-                                                   NSMutableDictionary<NSString *, NSString *> *states,
-                                                   NSUInteger *deduped, NSUInteger *budgetSkipped) {
-    NSMutableDictionary<NSString *, NSDictionary *> *bestByKey=[NSMutableDictionary dictionary];
-    NSMutableArray<NSDictionary *> *unique=[NSMutableArray array];
-    NSUInteger d=0, skipped=0;
-    for (NSDictionary *rule in [rules reverseObjectEnumerator]) {
-        NSString *key=AMDebugRuntimeRuleKey(rule);
-        NSDictionary *existing=bestByKey[key];
-        if (existing) {
-            if (AMDebugRulePriority(rule) > AMDebugRulePriority(existing)) {
-                NSUInteger idx=[unique indexOfObjectIdenticalTo:existing];
-                if (idx != NSNotFound) unique[idx]=rule;
-                bestByKey[key]=rule;
-                if ([existing[@"id"] isKindOfClass:NSString.class]) states[existing[@"id"]]=@"运行时重复";
-            } else if ([rule[@"id"] isKindOfClass:NSString.class]) states[rule[@"id"]]=@"运行时重复";
-            d++;
-            continue;
-        }
-        bestByKey[key]=rule;
-        [unique addObject:rule];
-    }
-    [unique sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        NSInteger pa=AMDebugRulePriority(a), pb=AMDebugRulePriority(b);
-        if (pa>pb) return NSOrderedAscending;
-        if (pa<pb) return NSOrderedDescending;
-        return NSOrderedSame;
-    }];
-    if (unique.count > budget) {
-        for (NSUInteger i=budget; i<unique.count; i++) {
-            NSString *ruleID=unique[i][@"id"];
-            if (ruleID.length) states[ruleID]=@"页面预算暂停";
-            skipped++;
-        }
-        [unique removeObjectsInRange:NSMakeRange(budget, unique.count-budget)];
-    }
-    if (deduped) *deduped=d;
-    if (budgetSkipped) *budgetSkipped=skipped;
-    return unique;
-}
 static BOOL AMFeatureEnabled(NSString *k) {
     if (!AMGet(@"master", YES)) return NO;
     if (AMStringHasPrefix(k, @"debug:")) {
@@ -1621,7 +1560,6 @@ static NSMutableSet<NSString *> *AMDiagSeenRules;
 static NSUInteger AMDiagScanCount, AMDiagSlowScans, AMDiagReplacementCount;
 static double AMDiagPeakMS, AMDiagLastPersist;
 static BOOL AMDiagScanRunning;
-static NSMutableDictionary<NSNumber *, NSNumber *> *AMDiagRuleBudgetByTab;
 static const NSUInteger AMRuleBudgetDefault = 16;
 static const NSUInteger AMRuleBudgetReduced = 10;
 static NSString *AMDiagStructure(UIView *v, UIWindow *window) {
@@ -1676,7 +1614,7 @@ static void AMDiagPublish(NSString *summary, NSString *detail) {
 }
 static void AMScanWindow(UIWindow *window) {
     UIView *root = window.rootViewController.viewIfLoaded;
-    if (!AMCanRunUIWork()) { AMDiagBackgroundSkips++; return; }
+    if (!AMCanRunUIWork()) { AMLifecycleRecordBackgroundSkip(); return; }
     if (!root || !window.isKeyWindow || window.hidden || AMDiagScanRunning) return;
     AMDiagScanRunning = YES;
     @try {
@@ -1717,11 +1655,12 @@ static void AMScanWindow(UIWindow *window) {
         }
         [eligibleCandidates addObject:rule];
     }
-    if (!AMDiagRuleBudgetByTab) AMDiagRuleBudgetByTab=[NSMutableDictionary dictionary];
-    NSUInteger ruleBudget = debugTab ? [AMDiagRuleBudgetByTab[debugTab] unsignedIntegerValue] : 0;
-    if (!ruleBudget) ruleBudget=AMRuleBudgetDefault;
-    NSUInteger runtimeDeduped=0, runtimeBudgetSkipped=0;
-    NSArray<NSDictionary *> *eligibleRules = AMDebugBudgetRules(eligibleCandidates, ruleBudget, debugStates, &runtimeDeduped, &runtimeBudgetSkipped);
+    NSUInteger ruleBudget = AMScanMetricsBudgetForTab(debugTab, AMRuleBudgetDefault);
+    NSString *previewRuleID = [AMDebugPreview[@"id"] isKindOfClass:NSString.class] ? AMDebugPreview[@"id"] : nil;
+    AMRuleRuntimePlan *rulePlan = AMRuleRuntimeBuildPlan(eligibleCandidates, ruleBudget, debugStates, previewRuleID);
+    NSArray<NSDictionary *> *eligibleRules = rulePlan.selectedRules;
+    NSUInteger runtimeDeduped = rulePlan.deduplicatedCount;
+    NSUInteger runtimeBudgetSkipped = rulePlan.budgetSkippedCount;
     for (NSDictionary *rule in eligibleRules) {
         NSString *ruleID=rule[@"id"];
         debugHits[ruleID] = [NSMutableArray array];
@@ -1764,7 +1703,8 @@ static void AMScanWindow(UIWindow *window) {
             }
             AMDebugRecordTab(v, window);
         }
-        for (NSDictionary *rule in eligibleRules) {
+        NSArray<NSDictionary *> *rulesForClass = [rulePlan rulesForClassName:name];
+        for (NSDictionary *rule in rulesForClass) {
             NSString *ruleID = rule[@"id"];
             UIView *bound = debugBoundTargets[ruleID];
             if (bound ? (v == bound) : AMDebugMatches(v, window, rule, debugTab)) [debugHits[ruleID] addObject:v];
@@ -1798,7 +1738,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.8-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.0-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1931,7 +1871,7 @@ static void AMScanWindow(UIWindow *window) {
     AMApplyCollectionCollapseGroups(collapseGroups, window);
     [report appendFormat:@"布局级折叠: 累计 %lu 个 Cell，尺寸代理缺失 %lu 次\n退出保护: 后台跳过 %lu 次，过期任务跳过 %lu 次\n",
         (unsigned long)AMDiagCollapsedCells, (unsigned long)AMDiagCollapseHookMisses,
-        (unsigned long)AMDiagBackgroundSkips, (unsigned long)AMDiagStaleScanSkips];
+        (unsigned long)AMLifecycleBackgroundSkipCount(), (unsigned long)AMLifecycleStaleSkipCount()];
     [report appendFormat:@"\nAJXLabel=%d AJXContainerView=%d WINTabBar=%d\n", NSClassFromString(@"AJXLabel") != Nil, NSClassFromString(@"AJXContainerView") != Nil, NSClassFromString(@"WINTabBar") != Nil];
     [report appendString:@"\n右上角候选类/坐标 (无用户文本)\n"];
     [report appendString:[topCandidates componentsJoinedByString:@"\n"]];
@@ -1954,12 +1894,8 @@ static void AMScanWindow(UIWindow *window) {
     AMDiagScanCount++;
     if (elapsed >= 100.0) AMDiagSlowScans++;
     AMDiagPeakMS = MAX(AMDiagPeakMS, elapsed);
-    if (debugTab && eligibleCandidates.count) {
-        NSUInteger nextBudget=ruleBudget;
-        if (elapsed >= 180.0) nextBudget=AMRuleBudgetReduced;
-        else if (elapsed <= 80.0 && ruleBudget < AMRuleBudgetDefault) nextBudget=AMRuleBudgetDefault;
-        AMDiagRuleBudgetByTab[debugTab]=@(nextBudget);
-    }
+    AMScanMetricsRecord(debugTab, elapsed, cursor, eligibleCandidates.count, eligibleRules.count,
+        AMRuleBudgetDefault, AMRuleBudgetReduced, 180.0, 80.0);
     NSString *summary = [NSString stringWithFormat:@"#%lu tab=%@ views=%lu complete=%d match=%.1fms total=%.1fms queueLate=%.1fms rules=%lu/%lu budget=%lu dedupe=%lu paused=%lu reopen=%lu replace=%lu gap=%lu",
         (unsigned long)AMDiagScanCount, debugTab ?: @"?", (unsigned long)cursor, complete, (matchEnd-scanStart)*1000.0, elapsed, AMDiagLastQueueDelayMS,
         (unsigned long)debugApplied,(unsigned long)eligibleCandidates.count,(unsigned long)ruleBudget,(unsigned long)runtimeDeduped,(unsigned long)runtimeBudgetSkipped,(unsigned long)diagReappeared,(unsigned long)diagReplaced,(unsigned long)diagOccupied];
@@ -1970,6 +1906,11 @@ static void AMScanWindow(UIWindow *window) {
         (unsigned long)diagStillVisible,(unsigned long)diagClickable,(unsigned long)diagOccupied,
         (unsigned long)AMDiagCollapsedCells,(unsigned long)AMDiagCollapseHookMisses,
         [diagGaps componentsJoinedByString:@"\n"],[diagRules componentsJoinedByString:@"\n"],[diagModules componentsJoinedByString:@"\n"]];
+    [report appendFormat:@"规则运行时索引: buckets=%lu indexed=%lu wildcard=%lu｜%@\n",
+        (unsigned long)rulePlan.rulesByFirstClass.count,
+        (unsigned long)rulePlan.indexedRuleCount,
+        (unsigned long)rulePlan.wildcardRuleCount,
+        AMScanMetricsCompactSummary(debugTab)];
     AMDiagPublish(summary, detail);
     AMLastReport = [report copy];
     AMDiagLog(AMLastReport);
@@ -1994,14 +1935,14 @@ static void AMScheduleScan(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ AMScheduleScan(); }); return;
     }
-    if (!AMCanRunUIWork()) { AMDiagBackgroundSkips++; return; }
+    if (!AMCanRunUIWork()) { AMLifecycleRecordBackgroundSkip(); return; }
     if (AMScanQueued) return;
     AMScanQueued = YES;
     double queuedAt = AMDiagClock();
-    NSUInteger generation=AMRuntimeGeneration;
+    NSUInteger generation=AMLifecycleGeneration();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         AMScanQueued = NO;
-        if (!AMCanRunUIWork() || generation != AMRuntimeGeneration) { AMDiagStaleScanSkips++; return; }
+        if (!AMCanRunUIWork() || generation != AMLifecycleGeneration()) { AMLifecycleRecordStaleSkip(); return; }
         AMDiagLastQueueDelayMS = MAX(0.0, (AMDiagClock()-queuedAt)*1000.0-1200.0);
         AMDiagMaxQueueDelayMS = MAX(AMDiagMaxQueueDelayMS, AMDiagLastQueueDelayMS);
         AMRefreshEntrypoints();
@@ -2157,7 +2098,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.5.8-rc1";
+    title.text = @"极简地图 · 0.6.0-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2570,7 +2511,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.5.8-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.6.0-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2741,7 +2682,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.5.8-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.6.0-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2767,7 +2708,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.5.8-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.6.0-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -2947,13 +2888,15 @@ static void AMStartEntrypoints(void) {
 static NSUInteger AMPageScanGeneration;
 static void AMSchedulePageRescans(void) {
     if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ AMSchedulePageRescans(); }); return; }
-    if (!AMCanRunUIWork()) { AMDiagBackgroundSkips++; return; }
+    if (!AMCanRunUIWork()) { AMLifecycleRecordBackgroundSkip(); return; }
     AMScheduleScan();
     if (!AMGet(@"master", YES) || !AMDebugActiveRules().count) return;
     NSUInteger generation = ++AMPageScanGeneration;
+    NSUInteger lifecycleGeneration = AMLifecycleGeneration();
     for (NSNumber *delay in @[@0.15, @0.75, @1.6]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (generation == AMPageScanGeneration && AMGet(@"master", YES) && AMCanRunUIWork()) AMRefreshEntrypoints();
+            if (generation == AMPageScanGeneration && lifecycleGeneration == AMLifecycleGeneration() &&
+                AMGet(@"master", YES) && AMCanRunUIWork()) AMRefreshEntrypoints();
         });
     }
 }
@@ -3229,17 +3172,10 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.5.8-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
-    NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
-    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-        AMRuntimeActive=NO; AMRuntimeGeneration++; AMPageScanGeneration++; AMScanQueued=NO;
-    }];
-    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-        AMRuntimeActive=NO; AMRuntimeGeneration++; AMPageScanGeneration++; AMScanQueued=NO;
-    }];
-    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
-        AMRuntimeActive=YES; AMRuntimeGeneration++; AMScheduleScan();
-    }];
+    NSLog(@"[AMapNoAds 0.6.0-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    AMLifecycleInstall(^{
+        AMScheduleScan();
+    });
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
     if (!AMHostMatches()) return;
     AMInstallSplashHooks();

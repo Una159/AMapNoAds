@@ -158,14 +158,14 @@ The diagnostics are designed **not** to collect account credentials, map locatio
 
 ## Development status
 
-Current line: **0.5.x RC**
+Current line: **0.6.x RC**
 
 Recent engineering focus:
 
-- runtime rule deduplication and per-page evaluation budgets;
+- compiled per-class rule indexing, runtime deduplication and per-page evaluation budgets;
 - confidence-based module selection;
 - CollectionView gap reduction;
-- lifecycle-aware scan cancellation;
+- modular lifecycle-aware scan cancellation and generation invalidation;
 - watchdog hardening based on device crash evidence.
 
 Full history: [CHANGELOG.md](CHANGELOG.md).

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0-rc1
+- Starts runtime modularization: rule planning, lifecycle gating and scan metrics move out of the monolithic Logos file into dedicated Sources modules.
+- Replaces the per-view × all-rules hot loop with a compiled first-class rule index. Each scanned view evaluates only rules whose path[0] matches its runtime class, plus a bounded legacy wildcard bucket.
+- Preserves non-destructive runtime deduplication and budget pausing while moving key/priority/selection logic into AMRuleRuntime.
+- Moves active/background generation and stale-work counters into AMLifecycleGate. Delayed jobs are invalidated across host lifecycle transitions.
+- Adds bounded per-tab scan metrics (32 samples, EWMA, p50, p95, peak) and conservative budget restoration in AMScanMetrics.
+- Diagnostic output now reports class bucket/index/wildcard counts and tab-level scan metrics.
+- Adds an architecture guard to CI so hot-path logic cannot silently regress back into an unindexed all-rules scan.
+
+
 ## 0.5.8-rc1
 - Watchdog hardening from iPhone .ips evidence: stops UI scans while inactive/backgrounded and invalidates queued work across lifecycle transitions.
 - Adds generation checks to delayed scans/rescans so stale main-thread jobs cannot run after background/termination transitions.

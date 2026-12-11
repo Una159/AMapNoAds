@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Architecture guard for AMapNoAds 0.6 runtime modules.
+
+The goal is not style enforcement. It protects the high-value runtime properties
+that were introduced after device logs showed rule-scan and lifecycle pressure.
+"""
+
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+TWEAK = (ROOT / "Tweak.xm").read_text(encoding="utf-8")
+MAKEFILE = (ROOT / "Makefile").read_text(encoding="utf-8")
+
+MODULES = {
+    "rule_h": ROOT / "Sources" / "AMRuleRuntime.h",
+    "rule_m": ROOT / "Sources" / "AMRuleRuntime.m",
+    "life_h": ROOT / "Sources" / "AMLifecycleGate.h",
+    "life_m": ROOT / "Sources" / "AMLifecycleGate.m",
+    "metrics_h": ROOT / "Sources" / "AMScanMetrics.h",
+    "metrics_m": ROOT / "Sources" / "AMScanMetrics.m",
+}
+
+errors = []
+
+
+def require(condition, message):
+    if not condition:
+        errors.append(message)
+
+
+def content(key):
+    path = MODULES[key]
+    require(path.is_file(), f"missing runtime module: {path.relative_to(ROOT)}")
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8")
+
+
+rule = content("rule_m")
+life = content("life_m")
+metrics = content("metrics_m")
+
+# Build integration.
+for source in (
+    "Sources/AMRuleRuntime.m",
+    "Sources/AMLifecycleGate.m",
+    "Sources/AMScanMetrics.m",
+):
+    require(source in MAKEFILE, f"Makefile does not compile {source}")
+
+# Public integration points.
+for header in (
+    '#import "Sources/AMRuleRuntime.h"',
+    '#import "Sources/AMLifecycleGate.h"',
+    '#import "Sources/AMScanMetrics.h"',
+):
+    require(header in TWEAK, f"Tweak.xm missing {header}")
+
+# Rule matching must stay indexed.
+require(
+    "AMRuleRuntimeBuildPlan" in TWEAK,
+    "Tweak.xm is not using the compiled rule runtime plan",
+)
+require(
+    "rulesForClassName:name" in TWEAK,
+    "scan loop is not selecting rules by runtime class",
+)
+require(
+    "for (NSDictionary *rule in eligibleRules)" not in TWEAK,
+    "all-selected-rules hot loop returned to the view scan",
+)
+require(
+    "rulesByFirstClass" in rule and "wildcardRules" in rule,
+    "rule runtime index/wildcard separation is missing",
+)
+require(
+    "AMRuleRuntimeKey" in rule and "AMRuleRuntimePriority" in rule,
+    "runtime dedupe/priority implementation is incomplete",
+)
+
+# Lifecycle must be owned by the gate, not duplicated in Logos state.
+require(
+    "AMLifecycleInstall" in TWEAK,
+    "lifecycle gate is not installed by the tweak",
+)
+require(
+    "AMLifecycleGeneration" in TWEAK,
+    "delayed work does not use lifecycle generation checks",
+)
+require(
+    "static BOOL AMRuntimeActive" not in TWEAK,
+    "duplicated AMRuntimeActive state returned to Tweak.xm",
+)
+for notification in (
+    "UIApplicationWillResignActiveNotification",
+    "UIApplicationDidEnterBackgroundNotification",
+    "UIApplicationDidBecomeActiveNotification",
+):
+    require(notification in life, f"lifecycle gate missing {notification}")
+
+# Metrics must remain bounded.
+require(
+    "kHistoryLimit=32" in metrics,
+    "scan metrics history is no longer explicitly bounded to 32 samples",
+)
+require(
+    "removeObjectAtIndex:0" in metrics,
+    "scan metrics history has no bounded eviction",
+)
+require(
+    "AMPercentile" in metrics and "p95MS" in metrics,
+    "p95 scan metric is missing",
+)
+require(
+    "AMScanMetricsRecord" in TWEAK,
+    "scan completion is not feeding the metrics store",
+)
+
+# Guard against obvious accidental source bloat in the main Logos translation unit.
+line_count = len(TWEAK.splitlines())
+require(
+    line_count < 4000,
+    f"Tweak.xm grew to {line_count} lines; split new runtime code into Sources/",
+)
+
+# Simple implementation sanity checks.
+require(
+    "selectedRules" in rule and "deduplicatedCount" in rule,
+    "rule runtime result accounting is incomplete",
+)
+require(
+    "gGeneration" in life and "AMAdvanceGeneration" in life,
+    "lifecycle generation invalidation is incomplete",
+)
+require(
+    "ewmaMS" in metrics and "recentMS" in metrics,
+    "scan metrics rolling state is incomplete",
+)
+
+if errors:
+    print("RUNTIME ARCHITECTURE GUARD FAILED")
+    for error in errors:
+        print(" -", error)
+    sys.exit(1)
+
+module_lines = sum(
+    len(path.read_text(encoding="utf-8").splitlines())
+    for path in MODULES.values()
+    if path.is_file()
+)
+
+print(
+    "Runtime architecture guard passed:",
+    f"Tweak.xm={line_count} lines, runtime modules={module_lines} lines",
+)
