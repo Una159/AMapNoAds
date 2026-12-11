@@ -1,133 +1,193 @@
 # AMapNoAds
 
-高德地图 iOS 插件（独立源码）。注入目标：`com.autonavi.amap`。
+[![Build](https://github.com/Una159/AMapNoAds/actions/workflows/build.yml/badge.svg)](https://github.com/Una159/AMapNoAds/actions/workflows/build.yml)
+[![iOS](https://img.shields.io/badge/iOS-15%2B-black?logo=apple)](https://developer.apple.com/ios/)
+[![Theos](https://img.shields.io/badge/build-Theos-2f6fdd)](https://theos.dev/)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## 功能与状态
-- 原生设置入口「插件」保留宿主已有导航按钮；不再依赖其出现才能打开设置。
-- 默认双指长按约 0.8 秒打开设置；悬浮入口可选，旧用户显式保存的开关状态保留。
-- 窗口启动、激活、重新成为 key window 时重新检查入口；不会重复添加。
-- 注入后控制台输出 `[AMapNoAds 0.4.0] dylib constructor` 和宿主 Bundle ID，设置页底部也显示版本。
-- 分组设置、应用/取消、旧偏好迁移。
-- 开屏广告拦截默认开启；总开关可停用拦截。
-- 0.2.2 在高德 17.06.0 真机报告中未命中目标。0.2.3 根据实际视图层级补充 WINAJXCombinedWidgetView 双项结构匹配、AJX 文本读取及点击后的合并扫描，开屏钩子增加迟加载补装与计数；实际效果待真机验证。
-- 通过 AJX 的文本/组件标识、底栏单项模型和小范围几何匹配隐藏目标；不改宿主邀请业务、交易状态或底栏选中索引。未知目标不强制隐藏。17.06.0 优先使用四项系统底栏布局；不满足验证条件时回退到可逆隐藏。
-- 仅在目标类和关键方法签名符合时安装对应 hook；已隐藏的视图由弱引用记录，关闭开关时恢复插件自行隐藏的视图。
-- 设置页「诊断」可复制当前视图匹配数量、候选类名和几何坐标，不采集账号、地图地点、用户文本或截图。请分别在首页、打车页打开设置获取报告。新增「点选未隐藏控件」：返回当前页面后点选目标，拦截本次点击，仅复制类名、几何和父级层次；20 秒自动退出。右上角的独立头像目前尚未确认其目标，不盲目移除。
+AMapNoAds 是面向 **高德地图 iOS** 的界面精简与交互定制插件。项目采用 Theos / Logos 构建，当前主要针对 **高德地图 17.06.0** 做结构适配与真机验证。
 
-## 编译
-macOS/Xcode + Theos，运行 `make package FINALPACKAGE=1`。默认 rootless，arm64/arm64e，最低 iOS 15。
-也保留 Dylix 的 MobileCompiler.json 和 LocalLogosTest.plist。
-GitHub Actions 负责自动构建 DEB 及独立 dylib；IPA 侧载可使用 dylib，需在已安装应用完全退出后重新注入。
+项目目标不是简单地“把视图隐藏掉”，而是在尽量不破坏宿主导航、列表复用、底栏状态和页面生命周期的前提下，对已确认的 UI 模块进行**可逆、可诊断、可回退**的精简。
 
-## 验证
-目前为源码维护版本，尚未完成真实高德版本的注入、导航、设置及广告回归测试。请勿在驾驶过程中测试。
+> 当前状态：**Release Candidate / device-validation in progress**  
+> 编译成功不等于稳定版。Stable 版本必须通过真机回归清单。
 
-MIT
+---
 
-### 0.2.4 变更
-- 根据 17.06.0 点选诊断定位 WINTabBarItem：只在五项同排、等距、居中结构符合时隐藏中央项，不修改点击索引、宿主数据或其余四项；关闭开关可恢复。
+## Features
 
-- 扫街榜：17.06.0 点选确认是单项 WINAJXCombinedWidgetView 内的 WINAJXCombinedItemView / LOTAnimationView，限定右侧实测位置、父级与尺寸；不与右上角双项组件共用开关。
+### Native UI cleanup
 
-### 0.2.5 变更
-- 高德 17.06.0：已确认位于 MapWidgetContainerView 下的扫街榜单项和券/企组合控件优先从视图层级移除；关闭对应开关时恢复同一父级内的组件。没有删除宿主业务数据。
-- AI：中央 WINTabBarItem 与液态玻璃普通/选中两套 _UITabButton 精确对齐匹配，隐藏并禁用交互及无障碍；中央空位通过同级透明触控隔离阻止触发宿主底栏手势。保留原五项内部索引，避免导航错位；暂不重排。
-- 其他识别到的控件使用可逆隐藏、禁用交互及无障碍；不盲删未知结构。新增移除数量和 AI 各层匹配、隐藏/交互诊断。邀请现金尚未识别。
-- 以上变更待真机确认；建议静止时测试切换页面、开关恢复及其他四个底栏按钮。
+- 高德原生底栏适配与标签项精简。
+- AI 入口、地图悬浮组件及已确认业务模块的可逆隐藏/移出。
+- 基于 AJX 结构身份、源码/CSS 指纹、视图层级和几何信息进行模块识别。
+- 对列表型模块支持布局级折叠，减少“隐藏后仍占位”的空白区域。
+- 未验证的大范围容器、地图、导航、滚动骨架默认拒绝自动修改。
 
+### Runtime diagnostics
 
-### 0.2.6 真机实时调试
-- 设置 → 诊断 → 实时调试工具 → 点选并预览：选择具体控件或小范围父组件。已辨认的地图悬浮组件支持移出层级，其余目标可逆隐藏并禁用交互/无障碍。
-- 返回页面直接验证；重新进入实时调试工具，可保存当前预览、撤销或恢复全部自定义规则。最多保存 12 条，未保存预览不跨进程；总开关停用所有规则。已有内置开关不受清除自定义规则影响。
-- 匹配依据：宿主版本、方向、可读的底栏选中索引、控制器类名、五级视图类路径和比例几何；唯一命中才应用。禁止选中整页、地图容器、底栏、滚动列表、导航容器等大范围视图。未知索引回退到类路径和尺寸，不能保证跨页面语义一致。
-- 复制调试 JSON 包含自定义规则和运行中已读取到真实选中索引的底栏快照；不收集用户文本、地图地点或账号。未识别页面不伪造。此版本仍需真机验证。
-- 参考头文件 RMDGD 导出的是插件自身的六个 Objective-C 类（如 ATFlowState、ATFlowRenderedEntry、ATPanel），没有高德宿主方法实现；不直接复制参考插件实现，也不修改其授权逻辑。宿主头文件或 IPA 仍有助于从模型/布局层精准移除条目。
+- 页面级扫描耗时、规则数量、运行时去重和预算统计。
+- AJX 模块结构、匿名来源指纹、规则命中及歧义状态。
+- 隐藏重开、实例变化、潜在占位、布局折叠等运行时指标。
+- 后台/前台生命周期与过期扫描任务保护。
+- 点选诊断支持候选评分、置信度和风险等级。
 
+### Safe customization
 
-### 0.2.7（二进制定向分析版）
-- 分析用户提供的 17.06.0 ARM64 主程序的 Objective-C 类/方法元数据，确认 `WINTabBarItem` 的 `handleTouchDown`、`handleTouchUpInside`、`onLongPressAction:`、`singleClick:`、`doubleclick:`；`WINTabBar` 的手势入口和 `tabBar:didSelectItem:`。在签名匹配、主线程、当前窗口及已确认中央五项结构时拦截，不更改四个其他标签索引，也不全局禁用语音。
-- 确认 `WINAJXCombinedWidgetView` 有 `shouldShowItemForModel:` 和 `combinedItemClick:`，模型 `WINWidgetViewItemModel` 有 `text`、`titleText`、`widgetDescription`。仅对精确推广文案增加显示前过滤与点击拦截；不得将静态方法存在等同于实测命中。未知 AJX 内容仍可点选诊断。
-- 右上角组合匹配新增打车页索引限制，避免误删首页相同尺寸的地图工具。读取宿主已验证的 `selectIndex` 签名作为系统底栏选中索引的回退。保留可逆移出及实时预览；未确认的独立头像不强制移除。
-- 诊断显示 AI 原生事件钩子状态、实际拦截次数、地图模型钩子与推广过滤/点击阻断数。实机测试仍需完成，尤其是 AI 触控、打车页组合、邀请和广告卡片，以及总开关恢复。不要在驾驶期间测试。
+- 双指长按打开插件设置。
+- 分页面、分功能组管理自定义规则。
+- 自定义规则默认采用 fail-safe 策略；异常规则不会无条件持续修改页面。
+- 支持逐项恢复、规则暂停及整体回退。
+- 不主动修改高德账号数据、地图数据、订单状态或业务数据源。
 
-### 0.2.8（真机反馈后的定位改进）
-- 保留原有规则，最多 32 条；支持逐条查看最近扫描状态、单独删除和预览撤销。新规则追加同类兄弟序号与数量，减少重叠 AJX 容器误匹配；旧规则不自动改写，仍保持原匹配方式。
-- 诊断分开列出右上角和底栏候选，记录当前底栏索引、透明 AI 触控隔离层实际接收次数及自定义规则状态。不要将原生钩子零拦截当作功能失效或成功的唯一依据。
-- 0.2.7 真机报告：扫街榜已移出一个组件，AI 三层已隐藏并禁用交互；右上角及邀请尚未确认。此版定位机制仍待真机复测；未扩大未知广告组件的自动删除范围。
+---
 
-### 0.2.9（四项底栏及点选预览）
-- 真机 0.2.7 已确认 AI 空位不会触发。针对 17.06.0 主程序进一步确认系统选择回调按 tag-1000，而非显示数组下标导航；保留五项宿主索引，只从真实 UITabBar.items 删除 AI 项，剩余四项走原生布局，并映射宿主透明触摸项的 frame。签名、模型和当前选择均符合才启用；其他情况回退原方案，关闭开关恢复五项。此实现仍需真机确认。
-- 点选预览优先推荐实际命中点击的视图。当前目标存活且页面与结构吻合时，使用对象身份直接绑定预览，避免仅靠坐标导致不生效；重新创建后仍使用安全的唯一规则匹配。旧规则保留；歧义规则不会强制删除其他控件。
-- 新诊断记录四项布局钩子及实际四项底栏数，方便确认重排是否启用。邀请、头像等未确认对象不强制删除。
+## Compatibility
 
-### 0.3.0（连续点选调试）
-- 实时调试 → 连续点选隐藏（自动保存）：点一下即新增规则并应用，无须逐项弹窗；工具栏支持撤销上一项、暂停/继续、复制完整 JSON 和完成。拖动工具栏标题可上下移动；暂停时可正常滚动或切换页面。
-- 保留精确点选预览。规则上限增加到 128；仅去重完全一致的旧隐藏规则，保留不同层级规则。新规则使用经签名检查的 AJX 源码定位元数据摘要（可用时）及非复用滚动容器坐标；不会记录原始文本。重建后仍仅唯一匹配才应用。
-- 诊断现在区分其他页面、方向或版本不符和真正未命中；已有四项底栏不改变。0.2.9 用户导出的三页底栏快照显示 AI 几何归零且其余四项重新排列。新连续点选工具仍需真机验证。
+| Component | Current target |
+| --- | --- |
+| Host app | AMap / 高德地图 17.06.0 |
+| iOS | 15.0+ |
+| Architectures | arm64, arm64e |
+| Package scheme | rootless |
+| Build system | Theos + Logos |
+| Injection target | `com.autonavi.amap` |
 
-### 0.3.1（页面精简与切页恢复）
-- 连续点选新增模式切换：自动（独立组件）、图片（寻找 AJX 业务层内非交互图片）、区块（较大的 AJX 卡片容器）。不允许隐藏整页、地图、导航或底栏；未知组件不强制移除。
-- 结构身份采用已验证的 AJX 来源摘要、祖先层级、同类兄弟序号和尺寸；复用列表还校验实际 section/item，避免仅使用当前屏幕 y 坐标。匹配歧义继续跳过；已保存规则精确唯一命中且来源明确时可补充身份。
-- 页面出现和触摸结束后有限次复查异步加载；已隐藏组件被宿主重新显示时合并复查。图片和区块可撤销并独立保存。大区块仍为可逆隐藏，不承诺所有 AJX 版式自动收拢。
-- 0.3.0 构建 #12 成功；0.3.1 的跨页恢复、图片及区块模式仍需 17.06.0 真机验证。
+高德属于高频更新的宿主应用。任何宿主版本变化都可能导致类名、方法签名、AJX 模板或布局行为改变，因此**不保证跨版本兼容**。
 
-### 0.4.0（液态玻璃与分页面精简）
-- 双指静止长按约 0.8 秒打开设置；默认不显示悬浮入口（已有用户的显式偏好保留）。设置采用原生系统分组列表和 sheet；玻璃摘要卡、点选工具栏和可选悬浮入口优先使用 iOS 26+ UIGlassEffect，旧系统使用系统材质，可关闭。支持系统深浅色与减少透明度。
-- 首页、打车、我的新增 16 个独立分类。点按分类进入对应页面连续定位；有已保存规则才显示开关。未定位的分类不是预置拦截，不声称自动生效。首页极简模板由用户自己选择隐藏对象，不会强制移除搜索或地图。
-- 快速操作直接进入连续点选、规则管理、诊断；规则列表左滑恢复、点按归类已有规则，保留原始定位信息。分类切换可恢复其全部规则，独立规则不受影响。原 0.3.1 图片/区块模式、切页复查仍保留。
-- 静态分析参考插件见 docs/reference-analysis.md。未复制参考插件二进制、授权逻辑或专有界面。0.3.1 构建成功；0.4.0 需重新编译并真机验证。
+---
 
-### 0.4.1（基于高德主二进制校正点选）
-- 实际 Mach-O 类层级确认 AJXContainerView 继承 UIImageView；修复自动点选错误排除容器。图片模式拒绝包含子视图的 AJX 容器，以免误隐藏功能区。
-- 图片和容器共用已核对的源码行/CSS 摘要，加入兼容旧身份的独立 schema；旧规则及分组不变。图片加载成功与重新附着到窗口触发合并复查，不全局轮询。
-- 具体签名及限制见 docs/host-ui-evidence.md。静态分析不是实机验证。
+## Engineering principles
 
-### 0.4.2（推荐流布局折叠）
-- 新增内置开关「移除首页榜单与推荐流」，默认关闭。针对 17.06.0 的 AJX 瀑布流，在模型节点的 CSS 类精确匹配已知推荐模板时，将原生 item 高度折叠；整段全为推荐时去掉行间距及上下 inset。保留原始数据及索引，不直接改数据源数量，不影响其他页面。
-- 原有图片规则不删除；只想清除卡片请打开新开关，关闭原「榜单与推荐」点选分类。诊断显示布局钩子与折叠累计次数。具体模板及运行时限制见 docs/feed-collapse.md；零高度效果仍需真机验证。
+AMapNoAds 当前遵循以下约束：
 
-### 0.4.3（我的页面原生极简 / 切页防回弹）
-- 新增「我的页面 · 极简模式」及足迹、语音车标、达人任务、好友动态、活动推广、猜你喜欢六项模板开关。开关默认关闭；启用后按已知 CSS 模板折叠，个人资料、订单收藏及核心工具模板显式排除。未知数据或遍历超限保持原样。
-- 原生模板过滤发生于布局尺寸计算，取消对异步窗口和当前选中标签扫描状态的依赖；包括已匹配 header/footer，整段一致才清除上下间距。既有 AJX 数据源及索引不变。模板名来自参考包，具体运行时匹配仍需验证。
-- 默认由原生极简接管我的页旧点选规则，原规则不删除，可随时恢复。稳定规则仅在同一绑定对象且版本、页面、结构身份仍匹配时阻止宿主重新显示；不强制锁定旧坐标规则。诊断新增模板折叠和稳定回弹拦截累计次数。
-- 用户录屏显示打车优惠横幅及活动区域仍未解决；没有将未知打车模板当作已支持项目。详见 docs/native-cleanup.md。
+1. **Observe before mutate** — 先诊断，再修改；未知结构默认保持不动。
+2. **Reversible by default** — 优先可逆隐藏和布局折叠，避免直接破坏宿主数据源。
+3. **Bounded runtime work** — 扫描、规则匹配、诊断历史均设置明确预算。
+4. **Fail safe** — 规则歧义、宿主版本不符、生命周期异常时停止修改而不是“猜测执行”。
+5. **Host lifecycle aware** — 后台、失活和退出阶段不继续执行 UI 扫描。
+6. **Device evidence first** — Stable 必须由真机日志和回归测试支持。
 
-### 0.4.4（紧急稳定性回退）
-- 真机反馈 0.4.3 卡死且布局精简无明显效果。回退 0.4.2/0.4.3 原生布局遍历及同步 hidden 拦截至 0.4.1 实现，保留四项底栏、设置和已有规则。尚未确认卡死根因，回退版仍需真机验证；不声称解决留白。
+详细设计见 [Architecture](docs/ARCHITECTURE.md)。
 
-### 0.5.0（底栏模块化预览）
-- 探索及打车入口独立开关，默认关闭；与 AI 开关组合实现 2–5 项原生底栏。保留宿主索引、首页及我的；当前选中项被请求移除时延迟到安全页面。仅适配 17.06.0，尚未真机验证。
-- 本版不改 AJX 列表数据源、导航业务或新增高频隐藏钩子。全局页面模块移除仍未完成。
+---
 
-### 0.5.1（恢复模式）
-- 已保存自定义规则默认暂停，保留所有规则；设置中可选择重新启用。我的页禁止自定义物理移除，减少 AJX 反复重建风险。移除 UIView setHidden 触发全树扫描的行为，事件扫描合并延迟增至 1.2 秒。保留底栏重排。卡死根因尚未真机确认。
+## Project structure
 
-### 0.5.2（自动诊断）
-- 复用现有扫描，记录扫描/匹配耗时、调度延迟、隐藏与恢复次数、同对象重新显示、新实例匹配、潜在占位、模块类路径及匿名来源指纹。实例改变可能来自正常列表复用；非零隐藏框并不证明实际留白。最近16轮历史；每10秒最多异步持久化一个18,000字符的最后完成快照，并在重启后可复制。快照不是崩溃堆栈。
-- 不新增扫描、不在 hidden 回调修改 UI 或调度扫描，不触发额外布局。保留0.5.1默认暂停已保存规则的恢复策略。诊断弹窗仅展示摘要，复制诊断/JSON包含详细日志。不采集用户文字、图片、网址、账号或地点。待真机验证。
+```text
+AMapNoAds/
+├── Tweak.xm                    # Logos hooks / runtime matching / UI mutation
+├── AMapNoAds.plist             # injection filter
+├── Makefile                    # Theos build configuration
+├── control                     # Debian package metadata
+├── .github/
+│   └── workflows/build.yml     # CI build + release quality gates
+├── scripts/
+│   └── release_guard.py        # fail-fast release invariants
+├── tests/
+│   └── test_release_guard.py   # automated guard tests
+└── docs/
+    ├── ARCHITECTURE.md         # architecture and runtime flow
+    ├── DEVELOPMENT.md          # local development guide
+    ├── RELEASE.md              # release contract / device checklist
+    ├── host-ui-evidence.md     # host binary/UI evidence
+    ├── feed-collapse.md        # feed layout notes
+    └── native-cleanup.md       # native cleanup strategy
+```
 
+---
 
-### 0.5.4-rc1（智能点选识别）
-- 自动点选不再采用“第一个安全父视图”作为目标；改为最多 9 层的候选评分。AJX 稳定身份、源码/CSS 匿名指纹、横向模块边界、合理高度、子层完整度和内容类型共同加权。
-- 440×849 / 440×956 一类接近整页的容器以及 WINRootView、AJXWINView、WINMultiStyleRootView、地图、底栏、导航和滚动骨架直接拒绝。针对 440×82 这类完整业务模块会优先于 408×32 内部内容层。
-- 自动模式置信度低于 58 时不修改界面；诊断模式仍显示最多 5 个候选及置信度/风险/原因。坐标只作为辅助信息。
-- 新规则写入 selectorVersion=2、confidence、risk，便于以后迁移和熔断；旧规则兼容保留。仍需 17.06.0 真机验证。
+## Build
 
+### Requirements
 
-### 0.5.5-rc1（规则预算与熔断）
-- 根据 0.5.4 真机日志，规则匹配成本随“视图数 × 规则数”增长；我的页 101 条规则在 1728 个视图时出现约 895ms 扫描，而首页无规则时约 8–28ms。
-- 运行时先按页面、来源指纹和量化几何去重，不删除用户已保存规则；新 selectorVersion=2、稳定身份、来源指纹和高置信度规则优先。
-- 每页默认最多评估 16 条规则；单次完整扫描 >=180ms 时该页后续自动降到 10 条，恢复到 <=80ms 后可回到 16 条。
-- 被判定重复或超预算的旧规则只暂停匹配并进入诊断状态，不永久删除，便于后续迁移到模块级规则。
+- macOS
+- Xcode / iPhoneOS SDK
+- Theos
+- `ldid`
+- GNU Make
 
+### Package
 
-### 0.5.6-rc1（诊断即处理）
-- 点选诊断不再只报告。推荐候选置信度 >=82 且通过安全门槛时，默认直接应用：普通 AJX 业务模块可逆隐藏；仅已确认可 detach 的宿主组件执行移出。
-- UICollectionViewCell/UITableViewCell 复用链、滚动骨架、地图、导航、底栏、接近整页的大容器永远不自动移出。
-- 诊断结果明确标记“已自动隐藏 / 已自动移出 / 仅诊断”。调试选择器也提供“直接应用推荐结果”。
+```bash
+make clean
+make package FINALPACKAGE=1
+```
 
+The default package scheme is **rootless**, targeting `arm64` and `arm64e`.
 
-### 0.5.7-rc1（AJX 列表占位收缩）
-- 针对 0.5.6 真机持续出现的 gap=5：当同一 UICollectionViewCell 内多个已隐藏目标合计覆盖主要内容时，改由现有 UICollectionViewDelegateFlowLayout 尺寸回调把该 Cell 高度压到 0.5，并 invalidateLayout 让后续模块补位。
-- 安全阈值：至少 3 个隐藏目标且覆盖 >=52%，或单个目标覆盖 >=82%。只对当前真实 Cell/NSIndexPath 生效。
-- 不删除数据源、不 reloadData、不 removeFromSuperview 复用 Cell；若宿主没有 sizeForItemAtIndexPath 尺寸代理则不强行接管，并在诊断里记录“尺寸代理缺失”。
+GitHub Actions also exports a standalone `AMapNoAds.dylib` together with the `.deb` package.
+
+See [Development Guide](docs/DEVELOPMENT.md) for the complete workflow.
+
+---
+
+## Validation
+
+Before considering a release stable, at minimum verify:
+
+- cold launch / warm launch;
+- Home / Explore / Ride / Mine tab switching;
+- map pan, zoom and search return path;
+- AJX recycled list scrolling;
+- background → foreground transitions;
+- enable / disable / restore each customization;
+- plugin entry gesture and settings navigation;
+- diagnostic export;
+- restart with custom rules disabled;
+- no reproducible freeze, watchdog termination, blank region or touch interception.
+
+The authoritative release rules are documented in [docs/RELEASE.md](docs/RELEASE.md).
+
+---
+
+## Diagnostics and privacy
+
+Diagnostics are intentionally structural. The plugin may record information such as:
+
+- class names;
+- view geometry;
+- anonymous AJX source fingerprints;
+- rule state;
+- scan timing;
+- layout and lifecycle counters.
+
+The diagnostics are designed **not** to collect account credentials, map locations, screenshots, user-entered text or business transaction data.
+
+---
+
+## Development status
+
+Current line: **0.5.x RC**
+
+Recent engineering focus:
+
+- runtime rule deduplication and per-page evaluation budgets;
+- confidence-based module selection;
+- CollectionView gap reduction;
+- lifecycle-aware scan cancellation;
+- watchdog hardening based on device crash evidence.
+
+Full history: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Contributing
+
+Contributions should preserve the project's safety invariants and include enough evidence to explain why a new hook or host assumption is valid.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## Disclaimer
+
+This project is an independent compatibility/customization project and is not affiliated with or endorsed by AutoNavi / AMap.
+
+Do not test UI modification behavior while driving or in any situation where navigation reliability is safety-critical.
+
+---
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a reproducible crash, layout regression, incorrect match, or interaction issue
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include device evidence where possible. Do not submit credentials, private account data, or unrelated personal information.
+  - type: input
+    id: plugin_version
+    attributes:
+      label: AMapNoAds version / commit
+      placeholder: 0.5.8-rc1 / commit SHA
+    validations:
+      required: true
+  - type: input
+    id: host_version
+    attributes:
+      label: AMap version
+      placeholder: 17.06.0
+    validations:
+      required: true
+  - type: input
+    id: ios_version
+    attributes:
+      label: iOS version
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Describe the shortest reliable sequence that triggers the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / crash log
+      description: Paste the relevant bounded diagnostic section or attach an .ips file.
