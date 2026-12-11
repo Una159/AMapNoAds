@@ -1,4 +1,5 @@
 #import "AMRuleRuntime.h"
+#include <math.h>
 
 static NSString *AMSafeString(id value) {
     return [value isKindOfClass:NSString.class] ? [(NSString *)value copy] : nil;

@@ -1,4 +1,5 @@
 #import "AMScanMetrics.h"
+#include <math.h>
 
 static const NSUInteger kHistoryLimit=32;
 
