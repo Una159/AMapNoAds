@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2-rc1
+- Adds AMReleaseGate, an explicit Stable acceptance matrix.
+- Evaluates RC preflight, runtime safety, page convergence, light-scan fallback, rule health, residual layout gaps and peak scan latency.
+- Hard-blocks Stable when preflight fails, runtime is degraded, a residual gap remains or a scan reaches 220ms.
+- Settings now reports continue observing, ready for Stable validation, or Stable blocked.
+- Settings header and copied diagnostics surface the current release-gate state.
+- Release gating is observation-only and never mutates user configuration.
+
+
 ## 0.9.1-rc1
 - Adds an in-app RC preflight that reports host identity, verified AMap version, lifecycle state, native WINTabBar availability, saved-rule count and current safety state.
 - Adds a dedicated release-preflight row to the existing native settings page rather than creating another floating UI.
