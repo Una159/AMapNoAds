@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0-rc1
+- Introduces AMConvergenceController as the product-level runtime coordinator for page cleanup.
+- Learns per-tab convergence from residual gaps, target reappearance, view replacement, scan latency and mutation volume.
+- Promotes a page through learning -> settling -> stable, and immediately marks a stable page regressed when gaps/reappearance return.
+- Adapts scan scheduling by convergence state: regressed pages rescan faster, learning pages retain the existing cadence, and stable pages back off to reduce UI churn and main-thread work.
+- Keeps lifecycle generation checks and watchdog protections in front of every delayed scan.
+- Adds convergence state/streak/regression/delay diagnostics to real-device reports.
+- Does not persist convergence state, so a new process always starts conservatively and relearns the live UI.
+
+
 ## 0.7.2-rc1
 - Adds bounded AMRuleHealth runtime learning for the existing saved-rule population.
 - Tracks the latest 12 observations per active rule: unique hit, miss, ambiguity, target replacement and hidden-view reappearance.

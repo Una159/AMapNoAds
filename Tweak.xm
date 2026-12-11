@@ -14,6 +14,7 @@
 #import "Sources/AMModelFilter.h"
 #import "Sources/AMPageConvergence.h"
 #import "Sources/AMRuleHealth.h"
+#import "Sources/AMConvergenceController.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -1640,7 +1641,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.2-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.8.0-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1838,6 +1839,8 @@ static void AMScanWindow(UIWindow *window) {
     AMDiagPeakMS = MAX(AMDiagPeakMS, elapsed);
     AMScanMetricsRecord(debugTab, elapsed, cursor, eligibleCandidates.count, eligibleRules.count,
         AMRuleBudgetDefault, AMRuleBudgetReduced, 180.0, 80.0);
+    AMConvergenceRecord(debugTab, diagOccupied, diagReappeared, diagReplaced, elapsed,
+        (AMDiagSuppressed-beforeHide)+(AMDiagRestores-beforeRestore)+diagDetached);
     NSString *summary = [NSString stringWithFormat:@"#%lu tab=%@ views=%lu complete=%d match=%.1fms total=%.1fms queueLate=%.1fms rules=%lu/%lu budget=%lu dedupe=%lu paused=%lu reopen=%lu replace=%lu gap=%lu",
         (unsigned long)AMDiagScanCount, debugTab ?: @"?", (unsigned long)cursor, complete, (matchEnd-scanStart)*1000.0, elapsed, AMDiagLastQueueDelayMS,
         (unsigned long)debugApplied,(unsigned long)eligibleCandidates.count,(unsigned long)ruleBudget,(unsigned long)runtimeDeduped,(unsigned long)runtimeBudgetSkipped,(unsigned long)diagReappeared,(unsigned long)diagReplaced,(unsigned long)diagOccupied];
@@ -1848,7 +1851,7 @@ static void AMScanWindow(UIWindow *window) {
         (unsigned long)diagStillVisible,(unsigned long)diagClickable,(unsigned long)diagOccupied,
         (unsigned long)AMDiagCollapsedCells,(unsigned long)AMDiagCollapseHookMisses,
         [diagGaps componentsJoinedByString:@"\n"],[diagRules componentsJoinedByString:@"\n"],[diagModules componentsJoinedByString:@"\n"]];
-    [report appendFormat:@"规则健康度: %@\n", AMRuleHealthCompactSummary()];
+    [report appendFormat:@"规则健康度: %@\n页面收敛: %@\n", AMRuleHealthCompactSummary(), AMConvergenceCompactSummary(debugTab)];
     [report appendFormat:@"规则运行时索引: buckets=%lu indexed=%lu wildcard=%lu｜%@\n",
         (unsigned long)rulePlan.rulesByFirstClass.count,
         (unsigned long)rulePlan.indexedRuleCount,
@@ -1883,10 +1886,13 @@ static void AMScheduleScan(void) {
     AMScanQueued = YES;
     double queuedAt = AMDiagClock();
     NSUInteger generation=AMLifecycleGeneration();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    NSNumber *scheduledTab=AMDebugCurrentTab(AMKeyWindow());
+    NSTimeInterval convergenceDelay=AMConvergenceRecommendedDelay(scheduledTab);
+    int64_t delayNanos=(int64_t)(convergenceDelay*(double)NSEC_PER_SEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNanos), dispatch_get_main_queue(), ^{
         AMScanQueued = NO;
         if (!AMCanRunUIWork() || generation != AMLifecycleGeneration()) { AMLifecycleRecordStaleSkip(); return; }
-        AMDiagLastQueueDelayMS = MAX(0.0, (AMDiagClock()-queuedAt)*1000.0-1200.0);
+        AMDiagLastQueueDelayMS = MAX(0.0, (AMDiagClock()-queuedAt)*1000.0-convergenceDelay*1000.0);
         AMDiagMaxQueueDelayMS = MAX(AMDiagMaxQueueDelayMS, AMDiagLastQueueDelayMS);
         AMRefreshEntrypoints();
     });
@@ -2041,7 +2047,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.7.2-rc1";
+    title.text = @"极简地图 · 0.8.0-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2454,7 +2460,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.2-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.8.0-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2625,7 +2631,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.7.2-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.8.0-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2651,7 +2657,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.7.2-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.8.0-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3115,7 +3121,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.7.2-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.8.0-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     AMLifecycleInstall(^{
         AMScheduleScan();
     });
