@@ -8,6 +8,7 @@
 - Adds bounded per-tab scan metrics (32 samples, EWMA, p50, p95, peak) and conservative budget restoration in AMScanMetrics.
 - Diagnostic output now reports class bucket/index/wildcard counts and tab-level scan metrics.
 - Adds an architecture guard to CI so hot-path logic cannot silently regress back into an unindexed all-rules scan.
+- Adds AMMutationPolicy as a centralized safety layer for protected map/navigation/tab/scroll structures, reusable cells, near-fullscreen containers and confidence-gated automatic hiding.
 
 
 ## 0.5.8-rc1

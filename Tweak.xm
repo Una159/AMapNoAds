@@ -8,6 +8,7 @@
 #import "Sources/AMRuleRuntime.h"
 #import "Sources/AMLifecycleGate.h"
 #import "Sources/AMScanMetrics.h"
+#import "Sources/AMMutationPolicy.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -527,16 +528,7 @@ static BOOL AMDebugCanDetach(UIView *v, UIWindow *window);
 
 
 static BOOL AMDebugContainsProtectedStructure(UIView *v, UIWindow *window) {
-    NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithArray:v.subviews];
-    for (NSUInteger i=0; i<nodes.count && i<160; i++) {
-        UIView *child = nodes[i];
-        NSString *name = NSStringFromClass(child.class);
-        if ([child isKindOfClass:UIScrollView.class] || [child isKindOfClass:UITabBar.class] ||
-            [child isKindOfClass:UINavigationBar.class] || [name containsString:@"MapView"] ||
-            [name containsString:@"TabBar"] || [name containsString:@"Navigation"]) return YES;
-        [nodes addObjectsFromArray:child.subviews];
-    }
-    return nodes.count >= 160;
+    return AMMutationContainsProtectedStructure(v, window, 160);
 }
 
 static NSDictionary *AMDebugModuleScore(UIView *v, UIWindow *window, NSString *scope, CGPoint point) {
@@ -641,20 +633,12 @@ static NSString *AMDebugCandidateSummary(NSDictionary *entry, UIWindow *window) 
 }
 
 static BOOL AMDebugInsideReusableCell(UIView *v, UIWindow *window) {
-    for (UIView *p=v; p && p!=window; p=p.superview)
-        if ([p isKindOfClass:UICollectionViewCell.class] || [p isKindOfClass:UITableViewCell.class] ||
-            [NSStringFromClass(p.class) containsString:@"Cell"]) return YES;
-    return NO;
+    return AMMutationInsideReusableCell(v, window);
 }
 static BOOL AMDebugCanAutoHide(NSDictionary *entry, UIWindow *window) {
     UIView *v=entry[@"view"];
-    if (!v || [entry[@"confidence"] integerValue] < 82) return NO;
-    if (AMDebugInsideReusableCell(v, window)) return NO;
-    if (AMDebugContainsProtectedStructure(v, window)) return NO;
-    CGRect r=AMRect(v, window);
-    CGFloat wr=CGRectGetWidth(r)/MAX(1.0,CGRectGetWidth(window.bounds));
-    CGFloat hr=CGRectGetHeight(r)/MAX(1.0,CGRectGetHeight(window.bounds));
-    return wr <= 1.01 && hr <= 0.28 && CGRectGetHeight(r) <= 260;
+    NSInteger confidence=[entry[@"confidence"] integerValue];
+    return AMMutationEvaluateAutoHide(v, window, confidence).allowed;
 }
 static NSString *AMDebugAutoApplyEntry(NSDictionary *entry, UIWindow *window) {
     if (!AMAutoApplyDiagnosticTargets() || !AMDebugCanAutoHide(entry, window)) return @"仅诊断";

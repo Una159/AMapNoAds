@@ -20,6 +20,8 @@ MODULES = {
     "life_m": ROOT / "Sources" / "AMLifecycleGate.m",
     "metrics_h": ROOT / "Sources" / "AMScanMetrics.h",
     "metrics_m": ROOT / "Sources" / "AMScanMetrics.m",
+    "mutation_h": ROOT / "Sources" / "AMMutationPolicy.h",
+    "mutation_m": ROOT / "Sources" / "AMMutationPolicy.m",
 }
 
 errors = []
@@ -41,12 +43,14 @@ def content(key):
 rule = content("rule_m")
 life = content("life_m")
 metrics = content("metrics_m")
+mutation = content("mutation_m")
 
 # Build integration.
 for source in (
     "Sources/AMRuleRuntime.m",
     "Sources/AMLifecycleGate.m",
     "Sources/AMScanMetrics.m",
+    "Sources/AMMutationPolicy.m",
 ):
     require(source in MAKEFILE, f"Makefile does not compile {source}")
 
@@ -55,6 +59,7 @@ for header in (
     '#import "Sources/AMRuleRuntime.h"',
     '#import "Sources/AMLifecycleGate.h"',
     '#import "Sources/AMScanMetrics.h"',
+    '#import "Sources/AMMutationPolicy.h"',
 ):
     require(header in TWEAK, f"Tweak.xm missing {header}")
 
@@ -131,6 +136,19 @@ require(
 require(
     "AMScanMetricsRecord" in TWEAK,
     "scan completion is not feeding the metrics store",
+)
+require(
+    "AMMutationEvaluateAutoHide" in TWEAK,
+    "auto-hide path is not routed through AMMutationPolicy",
+)
+require(
+    "AMMutationContainsProtectedStructure" in TWEAK,
+    "protected-structure checks are not routed through AMMutationPolicy",
+)
+require(
+    "AMMutationInsideReusableCell" in mutation and
+    "AMMutationRiskLevelBlocked" in mutation,
+    "mutation policy does not contain reusable-cell/risk gating",
 )
 
 # Guard against obvious accidental source bloat in the main Logos translation unit.
