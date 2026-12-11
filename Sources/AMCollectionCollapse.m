@@ -32,6 +32,8 @@ static NSUInteger gInvalidations;
 static NSUInteger gRejectedProtected;
 static NSUInteger gRejectedCoverage;
 static NSUInteger gRejectedGeometry;
+static NSUInteger gRestored;
+static NSUInteger gReconciliations;
 
 @implementation AMCollapseCandidate
 @end
@@ -723,37 +725,114 @@ BOOL AMCollapseApplyCandidate(
     return YES;
 }
 
-void AMCollapseApplyCandidates(
-    NSArray<AMCollapseCandidate *> *candidates
+void AMCollapseReconcileCandidates(
+    NSArray<AMCollapseCandidate *> *candidates,
+    UIWindow *window
 ) {
-    if (![candidates isKindOfClass:NSArray.class])
+    if (![candidates isKindOfClass:NSArray.class] || !window)
         return;
+
+    gReconciliations++;
+
+    NSMapTable<
+        UICollectionView *,
+        NSMutableSet<NSIndexPath *> *
+    > *desired=
+        [NSMapTable weakToStrongObjectsMapTable];
 
     NSMutableSet<UICollectionView *> *touched=
         [NSMutableSet set];
 
     for (AMCollapseCandidate *candidate in candidates) {
         if (
-            ![candidate
-                isKindOfClass:
-                    AMCollapseCandidate.class]
+            ![candidate isKindOfClass:AMCollapseCandidate.class] ||
+            !candidate.collectionView ||
+            candidate.collectionView.window!=window
         ) {
+            continue;
+        }
+
+        if (!candidate.eligible &&
+            !AMCollapseCandidateFinalize(candidate)) {
             continue;
         }
 
         UICollectionView *collection=
             candidate.collectionView;
 
-        if (!collection)
+        NSIndexPath *indexPath=
+            candidate.indexPath;
+
+        if (!indexPath)
             continue;
 
-        if (AMCollapseApplyCandidate(candidate))
-            [touched addObject:collection];
+        AMCollapseBackend backend=
+            AMEnsureBackend(collection);
+
+        candidate.backend=backend;
+
+        if (backend==AMCollapseBackendNone) {
+            candidate.reason=@"no-backend";
+            continue;
+        }
+
+        NSMutableSet *wanted=
+            [desired objectForKey:collection];
+
+        if (!wanted) {
+            wanted=[NSMutableSet set];
+            [desired setObject:wanted forKey:collection];
+        }
+
+        [wanted addObject:indexPath];
+        [touched addObject:collection];
+
+        NSMutableSet *current=
+            AMCollapsedSet(collection,YES);
+
+        if (![current containsObject:indexPath]) {
+            [current addObject:indexPath];
+            gApplied++;
+        }
+
+        candidate.reason=
+            backend==AMCollapseBackendDelegateSize
+            ? @"delegate-size"
+            : @"layout-attributes";
     }
 
-    // Coalesce an additional layout request once per collection.
+    // Reconcile every live collection previously touched by the engine.
+    // This is what makes rule disable/tab switches/cell reuse reversible.
+    for (UICollectionView *collection in gCollapsedItems.keyEnumerator.allObjects) {
+        if (!collection || collection.window!=window)
+            continue;
+
+        NSMutableSet *current=
+            AMCollapsedSet(collection,NO);
+
+        NSMutableSet *wanted=
+            [desired objectForKey:collection];
+
+        if (!wanted)
+            wanted=[NSMutableSet set];
+
+        NSMutableSet *obsolete=
+            [current mutableCopy];
+
+        [obsolete minusSet:wanted];
+
+        if (obsolete.count) {
+            [current minusSet:obsolete];
+            gRestored += obsolete.count;
+            [touched addObject:collection];
+        }
+    }
+
+    // One invalidation per changed/live collection per scan.
     for (UICollectionView *collection in touched) {
+        [collection.collectionViewLayout invalidateLayout];
         [collection setNeedsLayout];
+        gInvalidations++;
     }
 }
 
@@ -771,7 +850,9 @@ NSDictionary *AMCollapseDiagnostics(void) {
         @"rejectedCoverage":
             @(gRejectedCoverage),
         @"rejectedGeometry":
-            @(gRejectedGeometry)
+            @(gRejectedGeometry),
+        @"restored": @(gRestored),
+        @"reconciliations": @(gReconciliations)
     };
 }
 
@@ -782,13 +863,15 @@ NSString *AMCollapseCompactSummary(void) {
     return [NSString stringWithFormat:
         @"candidate=%@ eligible=%@ applied=%@ "
          "delegate=%@ layout=%@ miss=%@ "
-         "coverageReject=%@",
+         "coverageReject=%@ restored=%@ reconcile=%@",
         d[@"candidates"],
         d[@"eligible"],
         d[@"applied"],
         d[@"delegateHooks"],
         d[@"layoutHooks"],
         d[@"hookMisses"],
-        d[@"rejectedCoverage"]
+        d[@"rejectedCoverage"],
+        d[@"restored"],
+        d[@"reconciliations"]
     ];
 }

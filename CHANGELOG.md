@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2-rc1
+- Makes collection collapse state reversible with per-scan reconciliation.
+- Restores obsolete collapsed index paths when a rule is disabled, the visible page changes, or a reusable cell/index path is no longer a current collapse target.
+- Coalesces layout invalidation to once per touched collection instead of invalidating once per candidate.
+- Adds restored/reconciliation counters to collapse diagnostics.
+- Keeps saved rules intact and does not mutate collection data sources.
+
+
 ## 0.6.1-rc1
 - Replaces the inline collection-collapse implementation with AMCollectionCollapse.
 - Uses union coverage for nested AJX rule hits so overlapping child/container matches do not inflate the Cell coverage ratio.

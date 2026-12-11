@@ -42,8 +42,9 @@ FOUNDATION_EXPORT BOOL AMCollapseApplyCandidate(
     AMCollapseCandidate *candidate
 );
 
-FOUNDATION_EXPORT void AMCollapseApplyCandidates(
-    NSArray<AMCollapseCandidate *> *candidates
+FOUNDATION_EXPORT void AMCollapseReconcileCandidates(
+    NSArray<AMCollapseCandidate *> *candidates,
+    UIWindow *window
 );
 
 FOUNDATION_EXPORT NSDictionary *AMCollapseDiagnostics(void);
