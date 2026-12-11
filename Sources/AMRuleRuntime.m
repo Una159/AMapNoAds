@@ -1,5 +1,6 @@
 #import "AMRuleRuntime.h"
 #include <math.h>
+#import "AMRuleHealth.h"
 
 static NSString *AMSafeString(id value) {
     return [value isKindOfClass:NSString.class] ? [(NSString *)value copy] : nil;
@@ -62,6 +63,7 @@ NSInteger AMRuleRuntimePriority(NSDictionary *rule, NSString *previewRuleID) {
     if ([mode isEqualToString:@"detach"]) priority += 10;
 
     NSString *ruleID=AMSafeString(rule[@"id"]);
+    if (ruleID.length) priority += AMRuleHealthPriorityAdjustment(ruleID);
     if (previewRuleID.length && [ruleID isEqualToString:previewRuleID]) priority += 5000;
     return priority;
 }

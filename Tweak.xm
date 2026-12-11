@@ -13,6 +13,7 @@
 #import "Sources/AMMutationPlan.h"
 #import "Sources/AMModelFilter.h"
 #import "Sources/AMPageConvergence.h"
+#import "Sources/AMRuleHealth.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -1517,6 +1518,7 @@ static void AMScanWindow(UIWindow *window) {
     if (!AMCanRunUIWork()) { AMLifecycleRecordBackgroundSkip(); return; }
     if (!root || !window.isKeyWindow || window.hidden || AMDiagScanRunning) return;
     AMDiagScanRunning = YES;
+    AMRuleHealthBeginScan();
     @try {
     double scanStart = AMDiagClock();
     NSUInteger beforeHide = AMDiagSuppressed, beforeRestore = AMDiagRestores;
@@ -1638,7 +1640,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.1-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.2-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1653,9 +1655,13 @@ static void AMScanWindow(UIWindow *window) {
         NSArray *matches = debugHits[rule[@"id"]];
         NSString *ruleID = rule[@"id"];
         if (!ruleID) continue;
-        if (matches.count > 1) { debugAmbiguous++; AMDebugRuleStatus[ruleID] = @"歧义"; continue; }
+        if (matches.count > 1) {
+            AMRuleHealthRecord(ruleID, matches.count, NO, NO);
+            debugAmbiguous++; AMDebugRuleStatus[ruleID] = @"歧义"; continue;
+        }
         UIView *candidate = matches.firstObject;
         if (!candidate) {
+            AMRuleHealthRecord(ruleID, 0, NO, NO);
             BOOL detached = NO;
             for (AMRemovedWidget *record in AMRemovedWidgets)
                 if ([record.feature isEqual:ruleID] && record.parent.window == window && !record.view.superview) { detached = YES; break; }
@@ -1675,6 +1681,7 @@ static void AMScanWindow(UIWindow *window) {
         BOOL reappeared = !candidate.hidden && candidate.window == window && [AMHiddenViews objectForKey:candidate] != nil;
         if (replaced) { diagReplaced++; AMDiagReplacementCount++; }
         if (reappeared) diagReappeared++;
+        AMRuleHealthRecord(ruleID, 1, replaced, reappeared);
         [AMDiagSeenRules addObject:ruleID];
         [AMDiagPreviousTargets setObject:candidate forKey:ruleID];
         diagMatched[ruleID] = candidate;
@@ -1841,6 +1848,7 @@ static void AMScanWindow(UIWindow *window) {
         (unsigned long)diagStillVisible,(unsigned long)diagClickable,(unsigned long)diagOccupied,
         (unsigned long)AMDiagCollapsedCells,(unsigned long)AMDiagCollapseHookMisses,
         [diagGaps componentsJoinedByString:@"\n"],[diagRules componentsJoinedByString:@"\n"],[diagModules componentsJoinedByString:@"\n"]];
+    [report appendFormat:@"规则健康度: %@\n", AMRuleHealthCompactSummary()];
     [report appendFormat:@"规则运行时索引: buckets=%lu indexed=%lu wildcard=%lu｜%@\n",
         (unsigned long)rulePlan.rulesByFirstClass.count,
         (unsigned long)rulePlan.indexedRuleCount,
@@ -2033,7 +2041,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = @"极简地图 · 0.7.1-rc1";
+    title.text = @"极简地图 · 0.7.2-rc1";
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2446,7 +2454,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.1-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.7.2-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2617,7 +2625,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.7.1-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.7.2-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2643,7 +2651,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.7.1-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.7.2-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3107,7 +3115,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.7.1-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.7.2-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     AMLifecycleInstall(^{
         AMScheduleScan();
     });

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2-rc1
+- Adds bounded AMRuleHealth runtime learning for the existing saved-rule population.
+- Tracks the latest 12 observations per active rule: unique hit, miss, ambiguity, target replacement and hidden-view reappearance.
+- Raises healthy stable selectors in the page budget and automatically lowers ambiguous, unstable or dormant selectors without deleting saved rules.
+- Keeps health state memory-only and bounded to 256 rules, avoiding persistent migration risk.
+- Integrates health feedback directly into AMRuleRuntime priority before per-page budget trimming.
+- Adds compact health diagnostics so real-device reports show whether the active rule set is converging instead of merely growing.
+
+
 ## 0.7.1-rc1
 - Adds AMPageConvergence, a page-aware convergence policy for turning repeated rule evidence into whole-cell layout collapse.
 - Hard-protects the verified homepage quick-action core card using a tolerant geometry band instead of a brittle exact frame.
