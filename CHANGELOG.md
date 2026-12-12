@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.4-rc1
+- Fixes the real Build #61 compiler failure: the private Objective-C health record class collided with the exported AMRuleHealthRecord function name.
+- Renames the private implementation type to AMRuleHealthEntry without changing the public runtime API or persisted configuration.
+- Extends the architecture guard to reject this class/function collision if it is accidentally reintroduced.
+- Keeps the 0.9.3 recoverable recent-window health model and exact orb/rightTop mutation identity fixes intact.
+
+
 ## 0.9.3-rc1
 - Preserves exact host-widget identity through deterministic mutation planning: orb and rightTop detach records no longer collapse into a generic host-widget reason.
 - Restores accurate removed-widget diagnostics and feature-specific reversible bookkeeping.

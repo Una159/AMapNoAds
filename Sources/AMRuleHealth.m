@@ -3,7 +3,7 @@
 static const NSUInteger kRuleLimit=256;
 static const NSUInteger kWindow=12;
 
-@interface AMRuleHealthRecord : NSObject
+@interface AMRuleHealthEntry : NSObject
 @property(nonatomic) NSUInteger seenScans;
 @property(nonatomic) NSUInteger uniqueHits;
 @property(nonatomic) NSUInteger misses;
@@ -13,28 +13,28 @@ static const NSUInteger kWindow=12;
 @property(nonatomic) NSUInteger lastScan;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *recent;
 @end
-@implementation AMRuleHealthRecord
+@implementation AMRuleHealthEntry
 - (instancetype)init { if ((self=[super init])) _recent=[NSMutableArray arrayWithCapacity:kWindow]; return self; }
 @end
 
-static NSMutableDictionary<NSString *,AMRuleHealthRecord *> *gRecords;
+static NSMutableDictionary<NSString *,AMRuleHealthEntry *> *gRecords;
 static NSUInteger gScan;
 static NSUInteger gEvictions;
 
-static AMRuleHealthRecord *AMRH(NSString *ruleID, BOOL create) {
+static AMRuleHealthEntry *AMRH(NSString *ruleID, BOOL create) {
     if (!ruleID.length) return nil;
     if (!gRecords && create) gRecords=[NSMutableDictionary dictionary];
-    AMRuleHealthRecord *r=gRecords[ruleID];
+    AMRuleHealthEntry *r=gRecords[ruleID];
     if (!r && create) {
         if (gRecords.count>=kRuleLimit) {
             NSString *oldest=nil; NSUInteger scan=NSUIntegerMax;
             for (NSString *key in gRecords) {
-                AMRuleHealthRecord *candidate=gRecords[key];
+                AMRuleHealthEntry *candidate=gRecords[key];
                 if (candidate.lastScan<scan) { scan=candidate.lastScan; oldest=key; }
             }
             if (oldest) { [gRecords removeObjectForKey:oldest]; gEvictions++; }
         }
-        r=[AMRuleHealthRecord new]; gRecords[ruleID]=r;
+        r=[AMRuleHealthEntry new]; gRecords[ruleID]=r;
     }
     return r;
 }
@@ -42,7 +42,7 @@ static AMRuleHealthRecord *AMRH(NSString *ruleID, BOOL create) {
 void AMRuleHealthBeginScan(void) { gScan++; }
 
 void AMRuleHealthRecord(NSString *ruleID, NSUInteger matches, BOOL replaced, BOOL reappeared) {
-    AMRuleHealthRecord *r=AMRH(ruleID,YES);
+    AMRuleHealthEntry *r=AMRH(ruleID,YES);
     if (!r) return;
     r.seenScans++; r.lastScan=gScan;
     NSInteger sample=0;
@@ -56,7 +56,7 @@ void AMRuleHealthRecord(NSString *ruleID, NSUInteger matches, BOOL replaced, BOO
 }
 
 AMRuleHealthState AMRuleHealthStateForRule(NSString *ruleID) {
-    AMRuleHealthRecord *r=AMRH(ruleID,NO);
+    AMRuleHealthEntry *r=AMRH(ruleID,NO);
     if (!r || r.recent.count<3) return AMRuleHealthStateUnknown;
     NSUInteger ambiguous=0, hits=0, misses=0, unstableSamples=0;
     for (NSNumber *n in r.recent) {

@@ -211,6 +211,7 @@ require(
 
 require("exactDetachReasons" in TWEAK and 'reason=[@"exact:"' in plan, "exact detach feature identity is not preserved")
 require("unstableSamples" in content("health_m"), "rule health no longer uses recoverable recent-window instability")
+require("@interface AMRuleHealthRecord" not in content("health_m"), "internal class collides with exported AMRuleHealthRecord function")
 require("AMReleaseGateEvaluate" in TWEAK, "Stable release gate is not integrated")
 
 # Guard against obvious accidental source bloat in the main Logos translation unit.
