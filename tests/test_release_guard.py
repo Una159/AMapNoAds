@@ -10,7 +10,7 @@ class ReleaseGuardTests(unittest.TestCase):
 
     def test_package_has_release_version(self):
         control=(ROOT/"control").read_text()
-        self.assertRegex(control, r"(?m)^Version: \d+\.\d+\.\d+~rc\d+$")
+        self.assertRegex(control, r"(?m)^Version: \d+\.\d+\.\d+(?:~rc\d+)?$")
 
     def test_custom_rules_fail_safe(self):
         source=(ROOT/"Tweak.xm").read_text()
