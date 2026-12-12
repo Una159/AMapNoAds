@@ -8,7 +8,7 @@ class ReleaseGuardTests(unittest.TestCase):
                          cwd=ROOT, text=True, capture_output=True)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
 
-    def test_package_is_release_candidate(self):
+    def test_package_has_release_version(self):
         control=(ROOT/"control").read_text()
         self.assertRegex(control, r"(?m)^Version: \d+\.\d+\.\d+~rc\d+$")
 
