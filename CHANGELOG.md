@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0
+- First Stable release for AMap 17.06.0 after the 0.9.6-rc1 real-device regression cycle.
+- Promotes the validated RC runtime without adding new product behavior.
+- Stable acceptance evidence: RC preflight passed, runtime returned to normal safety mode, page convergence remained stable, residual layout gaps were zero, and active rules reported no ambiguous or unstable selectors.
+- Preserves the native four-item Liquid Glass tab bar, lifecycle/watchdog protection, reversible UI mutation, AJX collection collapse, source-level promotion filtering, light scans, rule health governance, and release diagnostics.
+- Keeps saved custom rules intact and retains fail-open behavior for unsupported host/model conditions.
+
+
 ## 0.9.6-rc1
 - Removes the final obsolete reusable-cell helper left behind after AMMutationPolicy modularization.
 - Fixes Build #63's sole remaining -Werror unused-function failure.
