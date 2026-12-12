@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.6-rc1
+- Removes the final obsolete reusable-cell helper left behind after AMMutationPolicy modularization.
+- Fixes Build #63's sole remaining -Werror unused-function failure.
+- Keeps reusable-cell safety centralized in AMMutationPolicy rather than duplicating policy in Tweak.xm.
+- Adds an architecture guard preventing the legacy helper from returning.
+- No runtime feature changes; this is the final compile-cleanup RC.
+
+
 ## 0.9.5-rc1
 - Fixes the remaining Build #62 Tweak.xm compiler errors after all runtime modules compiled successfully for arm64/arm64e.
 - Replaces removed inline collapse counters with AMCollectionCollapse diagnostics as the single source of truth.
