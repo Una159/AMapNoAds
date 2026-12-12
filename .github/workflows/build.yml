@@ -6,7 +6,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   package:
     runs-on: macos-15
@@ -64,3 +64,24 @@ jobs:
             packages/*.deb
             output/AMapNoAds.dylib
           if-no-files-found: error
+      - name: Publish Stable GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(awk '/^Version:/ {print $2}' control)"
+          case "$version" in
+            *~rc*) echo "RC build; skip GitHub Release"; exit 0 ;;
+          esac
+          tag="v$version"
+          deb="$(find packages -name '*.deb' -type f -print -quit)"
+          test -n "$deb" && test -s "$deb"
+          test -s output/AMapNoAds.dylib
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$deb" output/AMapNoAds.dylib --clobber
+          else
+            gh release create "$tag" "$deb" output/AMapNoAds.dylib \
+              --target "$GITHUB_SHA" \
+              --title "AMapNoAds $version Stable" \
+              --generate-notes
+          fi
