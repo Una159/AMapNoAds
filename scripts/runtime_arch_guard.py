@@ -213,6 +213,9 @@ require("exactDetachReasons" in TWEAK and 'reason=[@"exact:"' in plan, "exact de
 require("unstableSamples" in content("health_m"), "rule health no longer uses recoverable recent-window instability")
 require("@interface AMRuleHealthRecord" not in content("health_m"), "internal class collides with exported AMRuleHealthRecord function")
 require("AMReleaseGateEvaluate" in TWEAK, "Stable release gate is not integrated")
+require("AMDiagCollapsedCells" not in TWEAK and "AMDiagCollapseHookMisses" not in TWEAK, "removed inline collapse counters returned to Tweak.xm")
+require("AMKeyWindow()" not in TWEAK, "undefined legacy AMKeyWindow helper returned to Tweak.xm")
+require("static BOOL AMHostMatches(void);" in TWEAK, "AMHostMatches forward declaration is missing before RC preflight")
 
 # Guard against obvious accidental source bloat in the main Logos translation unit.
 line_count = len(TWEAK.splitlines())

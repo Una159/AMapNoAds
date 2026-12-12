@@ -125,6 +125,8 @@ static void AMInstallLiveHooks(void);
 static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode);
 static void AMBeginBatchProbe(UIWindow *window);
 static void AMBeginCategoryProbe(UIWindow *window, NSString *group);
+static BOOL AMHostMatches(void);
+static UIWindow *AMCurrentKeyWindow(void);
 
 static NSArray<NSDictionary *> *AMCategories(void) {
     return @[
@@ -1678,7 +1680,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.9.4-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.9.5-rc1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1897,7 +1899,7 @@ static void AMScanWindow(UIWindow *window) {
         (unsigned long)AMDiagHiddenReopens,(unsigned long)AMDiagReplacementCount,(unsigned long)AMDiagSlowScans,AMDiagPeakMS,AMDiagMaxQueueDelayMS,
         (unsigned long)(AMDiagSuppressed-beforeHide),(unsigned long)(AMDiagRestores-beforeRestore),(unsigned long)diagDetached,
         (unsigned long)diagStillVisible,(unsigned long)diagClickable,(unsigned long)diagOccupied,
-        (unsigned long)AMDiagCollapsedCells,(unsigned long)AMDiagCollapseHookMisses,
+        (unsigned long)[collapseDiag[@"applied"] unsignedIntegerValue],(unsigned long)[collapseDiag[@"hookMisses"] unsignedIntegerValue],
         [diagGaps componentsJoinedByString:@"\n"],[diagRules componentsJoinedByString:@"\n"],[diagModules componentsJoinedByString:@"\n"]];
     [report appendFormat:@"规则健康度: %@\n页面收敛: %@\n轻量扫描: %@\n运行安全: %@\n", AMRuleHealthCompactSummary(), AMConvergenceCompactSummary(debugTab), AMLightScanCompactSummary(), AMSafetyCompactSummary()];
     [report appendFormat:@"规则运行时索引: buckets=%lu indexed=%lu wildcard=%lu｜%@\n",
@@ -1928,7 +1930,7 @@ static AMPreflightResult *AMCurrentPreflight(void) {
 }
 static AMReleaseGateResult *AMCurrentReleaseGate(void) {
     AMPreflightResult *preflight=AMCurrentPreflight();
-    NSNumber *tab=AMDebugCurrentTab(AMKeyWindow());
+    NSNumber *tab=AMDebugCurrentTab(AMCurrentKeyWindow());
     return AMReleaseGateEvaluate(
         preflight.status==AMPreflightStatusReady, AMSafetyCurrentMode(),
         AMConvergenceDiagnostics(tab), AMLightScanDiagnostics(), AMRuleHealthDiagnostics(),
@@ -1936,7 +1938,7 @@ static AMReleaseGateResult *AMCurrentReleaseGate(void) {
     );
 }
 static NSString *AMDiagnosticReport(void) {
-    return [NSString stringWithFormat:@"AMapNoAds 0.9.4-rc1\n%@\n%@\n\n%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
+    return [NSString stringWithFormat:@"AMapNoAds 0.9.5-rc1\n%@\n%@\n\n%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
         AMPreflightCompactSummary(AMCurrentPreflight()),
         AMReleaseGateCompactSummary(AMCurrentReleaseGate()),
         AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。",
@@ -1952,7 +1954,7 @@ static void AMScheduleScan(void) {
     AMScanQueued = YES;
     double queuedAt = AMDiagClock();
     NSUInteger generation=AMLifecycleGeneration();
-    NSNumber *scheduledTab=AMDebugCurrentTab(AMKeyWindow());
+    NSNumber *scheduledTab=AMDebugCurrentTab(AMCurrentKeyWindow());
     NSTimeInterval convergenceDelay=AMConvergenceRecommendedDelay(scheduledTab);
     int64_t delayNanos=(int64_t)(convergenceDelay*(double)NSEC_PER_SEC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNanos), dispatch_get_main_queue(), ^{
@@ -2114,7 +2116,7 @@ static void AMScheduleScan(void) {
     title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = UIColor.labelColor;
-    title.text = [NSString stringWithFormat:@"极简地图 · 0.9.4-rc1 · %@", AMCurrentReleaseGate().title];
+    title.text = [NSString stringWithFormat:@"极简地图 · 0.9.5-rc1 · %@", AMCurrentReleaseGate().title];
     [glass.contentView addSubview:title];
     UILabel *detail = [[UILabel alloc] initWithFrame:CGRectMake(65, 42, w-36-77, 32)];
     detail.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -2308,6 +2310,15 @@ static void AMScheduleScan(void) {
 }
 
 @end
+
+static UIWindow *AMCurrentKeyWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws=(UIWindowScene *)scene;
+        for (UIWindow *window in ws.windows) if (window.isKeyWindow) return window;
+    }
+    return nil;
+}
 
 // ============ 不依赖私有设置页类的入口 ============
 static BOOL AMHostMatches(void) {
@@ -2546,7 +2557,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.9.4-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 0.9.5-rc1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2717,7 +2728,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         gesture.cancelsTouchesInView = NO;
         gesture.delegate = gesture;
         [win addGestureRecognizer:gesture];
-        NSLog(@"[AMapNoAds 0.9.4-rc1] settings gesture installed");
+        NSLog(@"[AMapNoAds 0.9.5-rc1] settings gesture installed");
     }
     AMFloatBall *ball = nil;
     for (UIView *v in win.subviews) {
@@ -2743,7 +2754,7 @@ static void AMInstallOnWindow(UIWindow *win) {
         [ball addTarget:ball action:@selector(tap) forControlEvents:UIControlEventTouchUpInside];
         [ball addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:ball action:@selector(pan:)]];
         [win addSubview:ball];
-        NSLog(@"[AMapNoAds 0.9.4-rc1] floating entry installed");
+        NSLog(@"[AMapNoAds 0.9.5-rc1] floating entry installed");
     }
     if (win.subviews.lastObject != ball) [win bringSubviewToFront:ball];
 }
@@ -3207,7 +3218,7 @@ static void AMInstallLiveHooks(void) {
 }
 
 %ctor {
-    NSLog(@"[AMapNoAds 0.9.4-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
+    NSLog(@"[AMapNoAds 0.9.5-rc1] dylib constructor, bundle=%@", NSBundle.mainBundle.bundleIdentifier);
     AMLifecycleInstall(^{
         AMScheduleScan();
     });

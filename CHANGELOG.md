@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.5-rc1
+- Fixes the remaining Build #62 Tweak.xm compiler errors after all runtime modules compiled successfully for arm64/arm64e.
+- Replaces removed inline collapse counters with AMCollectionCollapse diagnostics as the single source of truth.
+- Adds an explicit AMHostMatches forward declaration before RC preflight code.
+- Replaces the nonexistent legacy AMKeyWindow helper with a bounded scene-aware AMCurrentKeyWindow implementation.
+- Extends the architecture guard to prevent all three integration regressions from returning.
+- No new product behavior is introduced; this round is strictly RC compile/integration hardening.
+
+
 ## 0.9.4-rc1
 - Fixes the real Build #61 compiler failure: the private Objective-C health record class collided with the exported AMRuleHealthRecord function name.
 - Renames the private implementation type to AMRuleHealthEntry without changing the public runtime API or persisted configuration.
