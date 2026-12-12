@@ -28,6 +28,13 @@ MODULES = {
     "plan_m": ROOT / "Sources" / "AMMutationPlan.m",
     "filter_h": ROOT / "Sources" / "AMModelFilter.h",
     "filter_m": ROOT / "Sources" / "AMModelFilter.m",
+    "page_m": ROOT / "Sources" / "AMPageConvergence.m",
+    "health_m": ROOT / "Sources" / "AMRuleHealth.m",
+    "convergence_m": ROOT / "Sources" / "AMConvergenceController.m",
+    "light_m": ROOT / "Sources" / "AMLightScan.m",
+    "safety_m": ROOT / "Sources" / "AMSafetyController.m",
+    "preflight_m": ROOT / "Sources" / "AMPreflight.m",
+    "release_m": ROOT / "Sources" / "AMReleaseGate.m",
 }
 
 errors = []
@@ -60,6 +67,13 @@ for source in (
     "Sources/AMCollectionCollapse.m",
     "Sources/AMMutationPlan.m",
     "Sources/AMModelFilter.m",
+    "Sources/AMPageConvergence.m",
+    "Sources/AMRuleHealth.m",
+    "Sources/AMConvergenceController.m",
+    "Sources/AMLightScan.m",
+    "Sources/AMSafetyController.m",
+    "Sources/AMPreflight.m",
+    "Sources/AMReleaseGate.m",
 ):
     require(source in MAKEFILE, f"Makefile does not compile {source}")
 
@@ -72,6 +86,13 @@ for header in (
     '#import "Sources/AMCollectionCollapse.h"',
     '#import "Sources/AMMutationPlan.h"',
     '#import "Sources/AMModelFilter.h"',
+    '#import "Sources/AMPageConvergence.h"',
+    '#import "Sources/AMRuleHealth.h"',
+    '#import "Sources/AMConvergenceController.h"',
+    '#import "Sources/AMLightScan.h"',
+    '#import "Sources/AMSafetyController.h"',
+    '#import "Sources/AMPreflight.h"',
+    '#import "Sources/AMReleaseGate.h"',
 ):
     require(header in TWEAK, f"Tweak.xm missing {header}")
 
@@ -187,6 +208,10 @@ require(
     'isEqualToString:@"17.06.0"' in model_filter,
     "model filter is not pinned to the verified host version",
 )
+
+require("exactDetachReasons" in TWEAK and 'reason=[@"exact:"' in plan, "exact detach feature identity is not preserved")
+require("unstableSamples" in content("health_m"), "rule health no longer uses recoverable recent-window instability")
+require("AMReleaseGateEvaluate" in TWEAK, "Stable release gate is not integrated")
 
 # Guard against obvious accidental source bloat in the main Logos translation unit.
 line_count = len(TWEAK.splitlines())

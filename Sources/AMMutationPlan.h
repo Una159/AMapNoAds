@@ -26,7 +26,7 @@ typedef NS_ENUM(NSInteger, AMMutationAction) {
 FOUNDATION_EXPORT AMMutationPlan *AMMutationPlanBuild(
     NSSet<UIView *> *desiredViews,
     NSMapTable<UIView *, NSString *> *detachReasons,
-    NSSet<UIView *> *exactDetachViews
+    NSMapTable<UIView *, NSString *> *exactDetachReasons
 );
 
 FOUNDATION_EXPORT NSString *AMMutationPlanCompactSummary(

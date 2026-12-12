@@ -1,4 +1,5 @@
 #import "AMMutationPlan.h"
+#include <stdint.h>
 
 @implementation AMMutationIntent
 @end
@@ -57,7 +58,7 @@ static AMMutationIntent *AMIntent(
 AMMutationPlan *AMMutationPlanBuild(
     NSSet<UIView *> *desiredViews,
     NSMapTable<UIView *, NSString *> *detachReasons,
-    NSSet<UIView *> *exactDetachViews
+    NSMapTable<UIView *, NSString *> *exactDetachReasons
 ) {
     AMMutationPlan *plan=
         [AMMutationPlan new];
@@ -88,9 +89,10 @@ AMMutationPlan *AMMutationPlanBuild(
             ? [@"rule:" stringByAppendingString:ruleReason]
             : @"desired";
 
-        if ([exactDetachViews containsObject:view]) {
+        NSString *exactReason=[exactDetachReasons objectForKey:view];
+        if (exactReason.length) {
             action=AMMutationActionDetach;
-            reason=@"exact:host-widget";
+            reason=[@"exact:" stringByAppendingString:exactReason];
         }
 
         AMMutationIntent *candidate=

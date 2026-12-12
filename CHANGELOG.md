@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.3-rc1
+- Preserves exact host-widget identity through deterministic mutation planning: orb and rightTop detach records no longer collapse into a generic host-widget reason.
+- Restores accurate removed-widget diagnostics and feature-specific reversible bookkeeping.
+- Makes rule instability recoverable by evaluating replacement/reappearance pressure inside the bounded recent health window instead of lifetime counters.
+- Adds the missing stdint include used by deterministic pointer ordering.
+- Extends the runtime architecture guard through page convergence, rule health, convergence controller, light scan, safety, preflight and release-gate modules.
+- CI run #60 was inspected: its package job was cancelled rather than reporting a compiler failure.
+
+
 ## 0.9.2-rc1
 - Adds AMReleaseGate, an explicit Stable acceptance matrix.
 - Evaluates RC preflight, runtime safety, page convergence, light-scan fallback, rule health, residual layout gaps and peak scan latency.

@@ -58,14 +58,17 @@ void AMRuleHealthRecord(NSString *ruleID, NSUInteger matches, BOOL replaced, BOO
 AMRuleHealthState AMRuleHealthStateForRule(NSString *ruleID) {
     AMRuleHealthRecord *r=AMRH(ruleID,NO);
     if (!r || r.recent.count<3) return AMRuleHealthStateUnknown;
-    NSUInteger ambiguous=0, hits=0, misses=0;
+    NSUInteger ambiguous=0, hits=0, misses=0, unstableSamples=0;
     for (NSNumber *n in r.recent) {
         if (n.integerValue<0) ambiguous++;
-        else if (n.integerValue>=2) hits++;
-        else misses++;
+        if (n.integerValue<=1 && n.integerValue!=0) unstableSamples++;
+        if (n.integerValue>=2) hits++;
+        else if (n.integerValue==0) misses++;
     }
+    // Health is deliberately windowed: old replacements/reappears decay out so
+    // a rule can recover after the host UI stabilizes.
     if (ambiguous>=2) return AMRuleHealthStateAmbiguous;
-    if (r.replacements+r.reappears>=3 && hits<r.recent.count) return AMRuleHealthStateUnstable;
+    if (unstableSamples>=3 && hits<r.recent.count*2/3) return AMRuleHealthStateUnstable;
     if (hits>=MAX((NSUInteger)3,r.recent.count*2/3)) return AMRuleHealthStateHealthy;
     if (misses>=MAX((NSUInteger)4,r.recent.count*3/4)) return AMRuleHealthStateDormant;
     return AMRuleHealthStateUnknown;
