@@ -19,6 +19,7 @@
 #import "Sources/AMSafetyController.h"
 #import "Sources/AMPreflight.h"
 #import "Sources/AMReleaseGate.h"
+#import "Sources/AMPanelGrid.h"
 
 // ============ 日志 ============
 static BOOL const kLogEnabled = NO;      // 功能详细日志默认关闭
@@ -2283,6 +2284,10 @@ static void AMScheduleScan(void) {
             [self dismissViewControllerAnimated:YES completion:^{ AMRefreshEntrypoints(); }];
         }]];
     }
+    [menu addAction:[UIAlertAction actionWithTitle:@"插件面板布局测量" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        // The alert is dismissed by UIKit before capturing our own settings page.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC),dispatch_get_main_queue(), ^{ AMOpenPanelGrid(self); });
+    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"复制调试 JSON（规则和底栏）" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         UIPasteboard.generalPasteboard.string = AMDebugJSON();
     }]];
