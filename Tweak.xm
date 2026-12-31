@@ -361,6 +361,7 @@ static NSString *AMText(id value) {
 static char AMAJXTextMatchKey;
 static NSUInteger AMSplashHits, AMOrbAttachHits;
 static BOOL AMSplashPresenterInstalled, AMSplashViewInstalled;
+static BOOL AMImageSplashReady, AMVideoSplashReady, AMWidgetReady, AMTAReady, AMLTMReady;
 static NSUInteger AMAIActionHits, AMWidgetActionHits, AMModelFilterHits, AMAIDeadZoneHits;
 static BOOL AMAIItemHooks, AMAIBarHooks, AMWidgetModelHooks;
 
@@ -1987,6 +1988,10 @@ static BOOL AMHostMatches(void) {
     NSString *display = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
     NSString *name = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
     if ([display isEqualToString:@"高德地图"] || [name isEqualToString:@"高德地图"]) return YES;
+    NSString *executable=[bundle objectForInfoDictionaryKey:@"CFBundleExecutable"];
+    if ([executable isEqual:@"AMapiPhone"] &&
+        ([@[@"AMap Global",@"AMap",@"Amap"] containsObject:display ?: @""] ||
+         [name isEqual:@"AMapiPhone"])) return YES;
     return NSClassFromString(@"WINSplashScreenPresenter") &&
            (NSClassFromString(@"WINSplashView") || NSClassFromString(@"TASettingViewController") || NSClassFromString(@"LTMSettingViewController"));
 }
@@ -2437,6 +2442,11 @@ static void AMStartEntrypoints(void) {
     %orig;
 }
 
+%end
+%end
+
+%group AM_VideoSplash
+%hook WINSplashView
 - (void)showVideoWithLocalPath:(id)path creative:(id)creative {
     if (AMFeatureEnabled(@"splash")) {
         AMSplashHits++;
@@ -2527,21 +2537,41 @@ static void AMInstallSplashHooks(void) {
         AMSplashPresenterInstalled = YES;
         %init(AM_WINSplashScreenPresenter);
     }
-    if (!AMSplashViewInstalled && AMMethodMatches(NSClassFromString(@"WINSplashView"), @selector(showWithImageData:localPath:creative:), 'v', 3) && AMMethodMatches(NSClassFromString(@"WINSplashView"), @selector(showVideoWithLocalPath:creative:), 'v', 2)) {
-        AMSplashViewInstalled = YES;
+    Class splash=NSClassFromString(@"WINSplashView");
+    if (![splash isSubclassOfClass:UIView.class]) return;
+    if (!AMImageSplashReady && AMMethodMatches(splash,@selector(showWithImageData:localPath:creative:),'v',3)) {
+        AMImageSplashReady=YES;
         %init(AM_WINSplashView);
     }
+    if (!AMVideoSplashReady && AMMethodMatches(splash,@selector(showVideoWithLocalPath:creative:),'v',2)) {
+        AMVideoSplashReady=YES;
+        %init(AM_VideoSplash);
+    }
+    AMSplashViewInstalled=AMImageSplashReady || AMVideoSplashReady;
 }
 
 static void AMInstallLiveHooks(void) {
     AMInstallSplashHooks();
-    static BOOL adsInstalled;
+    // Storefront versions omit the leading zero used by some device builds.
+    NSString *version=AMDebugVersion();
+    BOOL supported=[@[@"17.06.0",@"17.6.0",@"17.07.1",@"17.7.1"] containsObject:version];
     Class widget=NSClassFromString(@"WINAJXCombinedWidgetView");
-    if (!adsInstalled && [AMDebugVersion() isEqualToString:@"17.06.0"] &&
-        [widget isSubclassOfClass:UIView.class] &&
+    if (!AMWidgetReady && supported && [widget isSubclassOfClass:UIView.class] &&
         AMMethodMatches(widget,@selector(shouldShowItemForModel:),'B',1)) {
-        adsInstalled=YES;
+        AMWidgetReady=YES;
         %init(AM_FocusedAds);
+    }
+    Class ta=NSClassFromString(@"TASettingViewController");
+    Class ltm=NSClassFromString(@"LTMSettingViewController");
+    if (!AMTAReady && [ta isSubclassOfClass:UIViewController.class] &&
+        !class_getInstanceMethod(ta,@selector(am_openSettings))) {
+        AMTAReady=YES;
+        %init(AM_TASettingViewController);
+    }
+    if (!AMLTMReady && [ltm isSubclassOfClass:UIViewController.class] &&
+        !class_getInstanceMethod(ltm,@selector(am_openSettings))) {
+        AMLTMReady=YES;
+        %init(AM_LTMSettingViewController);
     }
 }
 
@@ -2549,12 +2579,6 @@ static void AMInstallLiveHooks(void) {
     if (!AMHostMatches()) return;
     AMLifecycleInstall(^{ AMRefreshEntrypoints(); });
     %init(AM_FocusedCoupons);
-    AMInstallSplashHooks();
+    AMInstallLiveHooks();
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
-    if ([NSClassFromString(@"TASettingViewController") isSubclassOfClass:UIViewController.class]) {
-        %init(AM_TASettingViewController);
-    }
-    if ([NSClassFromString(@"LTMSettingViewController") isSubclassOfClass:UIViewController.class]) {
-        %init(AM_LTMSettingViewController);
-    }
 }

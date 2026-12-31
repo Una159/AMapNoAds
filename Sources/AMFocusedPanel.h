@@ -130,7 +130,11 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0 ? 3 : 1; }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return section==0 ? @"清理" : @"调试"; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    return section==0 ? @"仅处理明确的广告、领券推广和可选版本更新。保留登录、支付与安全提示。" : @"仅本次运行有效。点选控件前请避开账户和支付页面。";
+    if (section==0) return @"仅处理明确的广告、领券推广和可选版本更新。保留登录、支付与安全提示。";
+    NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
+    return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。FLEX 仅本次运行有效，请避开账户和支付页面。",
+        AMDebugVersion(),build,(int)AMSplashPresenterInstalled+(int)AMImageSplashReady+(int)AMVideoSplashReady,
+        AMWidgetReady ? @"已挂载" : @"未挂载",(AMTAReady || AMLTMReady) ? @"已挂载" : @"双指长按备用"];
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
