@@ -108,18 +108,35 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (self.am_noticeShown || self.presentedViewController || !self.view.window) return;
-    self.am_noticeShown=YES;
+    self.tableView.userInteractionEnabled=NO;
+    self.navigationItem.rightBarButtonItem.enabled=NO;
+
     NSString *notice=@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。";
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"免费插件使用须知"
-        message:[notice stringByAppendingString:@"\n\n5 秒后自动关闭"] preferredStyle:UIAlertControllerStyleAlert];
+        message:[notice stringByAppendingString:@"\n\n请阅读，5 秒后可确认"] preferredStyle:UIAlertControllerStyleAlert];
+    alert.modalInPresentation=YES;
+    __weak AMFocusedPanel *weakSelf=self;
+    UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"我知道了" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        AMFocusedPanel *panel=weakSelf;
+        panel.am_noticeShown=YES;
+        panel.tableView.userInteractionEnabled=YES;
+        panel.navigationItem.rightBarButtonItem.enabled=YES;
+    }];
+    confirm.enabled=NO;
+    [alert addAction:confirm];
+
     __weak UIAlertController *weakAlert=alert;
     [self presentViewController:alert animated:YES completion:^{
         for (NSInteger tick=1; tick<=5; tick++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)tick*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
                 UIAlertController *current=weakAlert;
                 if (!current.presentingViewController || current.isBeingDismissed || current.presentedViewController) return;
-                if (tick==5) [current dismissViewControllerAnimated:YES completion:nil];
-                else current.message=[NSString stringWithFormat:@"%@\n\n%ld 秒后自动关闭",notice,(long)(5-tick)];
+                if (tick==5) {
+                    current.message=[notice stringByAppendingString:@"\n\n请点击「我知道了」继续使用。"];
+                    confirm.enabled=YES;
+                } else {
+                    current.message=[NSString stringWithFormat:@"%@\n\n请阅读，%ld 秒后可确认",notice,(long)(5-tick)];
+                }
             });
         }
     }];
