@@ -2451,7 +2451,7 @@ static void AMStartEntrypoints(void) {
 %hook UIAlertController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if (AMFocusedCoupon((UIAlertController *)self) && !self.isBeingDismissed)
+    if ((AMFocusedCoupon((UIAlertController *)self) || AMOptionalUpgradeAlert((UIAlertController *)self)) && !self.isBeingDismissed)
         [self dismissViewControllerAnimated:NO completion:nil];
 }
 %end

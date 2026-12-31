@@ -13,7 +13,7 @@ static BOOL AMFocusedAds(void) {
     return AMGet(@"master",YES) && AMGet(@"splash",YES);
 }
 static BOOL AMFocusedProtected(NSString *text) {
-    for (NSString *token in @[@"安全",@"验证",@"登录",@"授权",@"权限",@"账户",@"账号",@"密码",@"风控",
+    for (NSString *token in @[@"安全",@"网络异常",@"网络风险",@"验证",@"登录",@"授权",@"权限",@"账户",@"账号",@"密码",@"风控",
         @"支付",@"付款",@"收款",@"钱包",@"交易",@"充值",@"提现",@"转账",@"退款",@"扣款",@"欠费",
         @"银行卡",@"余额",@"资金",@"现金",@"红包",@"账单",@"订单",@"行程",@"导航",@"路线",@"定位",
         @"驾驶",@"紧急",@"风险",@"异常",@"警告",@"过期",@"到期",@"已领取",@"已到账",@"已使用",
@@ -59,7 +59,45 @@ static BOOL AMFocusedPromotion(id model) {
     return marked;
 }
 
+static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
+    if (!AMGet(@"optionalAppUpdate",NO) || alert.preferredStyle != UIAlertControllerStyleAlert ||
+        alert.actions.count != 2 || alert.textFields.count || alert.isBeingDismissed ||
+        alert.presentedViewController || !alert.presentingViewController) return NO;
+    NSString *body = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
+    if (AMFocusedProtected(body) || ![body containsString:@"高德地图"] ||
+        !([body containsString:@"新版本"] || [body containsString:@"版本更新"] ||
+          [body containsString:@"版本升级"] || [body containsString:@"新版高德地图"])) return NO;
+    for (NSString *token in @[@"强制",@"必须",@"安全",@"无法继续",@"停止服务",@"离线",@"地图数据",
+                                @"地图包",@"语音包",@"车机",@"固件",@"资源包",@"导航数据",@"插件"])
+        if ([body containsString:token]) return NO;
+    UIViewController *host = alert.presentingViewController;
+    for (NSUInteger i=0; host && i<8; i++) {
+        NSString *name = NSStringFromClass(host.class).lowercaseString;
+        if (AMFocusedProtected(host.title ?: @"") || [name containsString:@"login"] ||
+            [name containsString:@"account"] || [name containsString:@"payment"] ||
+            [name containsString:@"setting"] || [name containsString:@"about"] ||
+            [name containsString:@"version"] || [name containsString:@"upgrade"] ||
+            [name containsString:@"update"] || [host.title containsString:@"设置"] ||
+            [host.title containsString:@"关于"] || [host.title containsString:@"检查更新"]) return NO;
+        UIViewController *child = nil;
+        if ([host isKindOfClass:UINavigationController.class])
+            child = ((UINavigationController *)host).topViewController;
+        else if ([host isKindOfClass:UITabBarController.class])
+            child = ((UITabBarController *)host).selectedViewController;
+        if (!child || child == host) break;
+        host = child;
+    }
+    BOOL later = NO, upgrade = NO;
+    for (UIAlertAction *action in alert.actions) {
+        if (!action.enabled || !action.title.length || action.style == UIAlertActionStyleDestructive) return NO;
+        if ([@[@"稍后再说",@"以后再说",@"暂不更新",@"暂不升级",@"下次再说",@"稍后提醒",@"以后再提醒"] containsObject:action.title]) later = YES;
+        if ([@[@"立即更新",@"立即升级",@"去更新",@"去升级",@"马上更新",@"前往更新"] containsObject:action.title]) upgrade = YES;
+    }
+    return later && upgrade;
+}
+
 @interface AMFocusedPanel : UITableViewController
+@property(nonatomic,assign) BOOL am_noticeShown;
 @end
 @implementation AMFocusedPanel
 - (void)viewDidLoad {
@@ -67,24 +105,43 @@ static BOOL AMFocusedPromotion(id model) {
     self.title=@"AMapNoAds";
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(am_closePanel)];
 }
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.am_noticeShown || self.presentedViewController || !self.view.window) return;
+    self.am_noticeShown=YES;
+    NSString *notice=@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。";
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"免费插件使用须知"
+        message:[notice stringByAppendingString:@"\n\n5 秒后自动关闭"] preferredStyle:UIAlertControllerStyleAlert];
+    __weak UIAlertController *weakAlert=alert;
+    [self presentViewController:alert animated:YES completion:^{
+        for (NSInteger tick=1; tick<=5; tick++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)tick*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
+                UIAlertController *current=weakAlert;
+                if (!current.presentingViewController || current.isBeingDismissed || current.presentedViewController) return;
+                if (tick==5) [current dismissViewControllerAnimated:YES completion:nil];
+                else current.message=[NSString stringWithFormat:@"%@\n\n%ld 秒后自动关闭",notice,(long)(5-tick)];
+            });
+        }
+    }];
+}
 - (void)am_closePanel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 2; }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0 ? 2 : 1; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0 ? 3 : 1; }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return section==0 ? @"清理" : @"调试"; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    return section==0 ? @"仅处理开屏、明确标记的广告和可关闭的领券推广。" : @"仅本次运行有效。点选控件前请避开账户和支付页面。";
+    return section==0 ? @"仅处理明确的广告、领券推广和可选版本更新。保留登录、支付与安全提示。" : @"仅本次运行有效。点选控件前请避开账户和支付页面。";
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    NSInteger index=path.section==1 ? 2 : path.row;
-    cell.textLabel.text=@[@"全局去广告",@"屏蔽优惠券弹窗",@"FLEX 调试器"][index];
+    NSInteger index=path.section==1 ? 3 : path.row;
+    cell.textLabel.text=@[@"全局去广告",@"屏蔽优惠券弹窗",@"屏蔽更新提示",@"FLEX 调试器"][index];
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
     UISwitch *toggle=[UISwitch new];
     toggle.tag=index;
     toggle.accessibilityLabel=cell.textLabel.text;
     FLEXManager *manager=AMFocusedExplorer;
-    toggle.on=index==0 ? AMFocusedAds() : index==1 ? AMGet(@"couponPrompts",NO) : (manager && !manager.isHidden);
+    toggle.on=index==0 ? AMFocusedAds() : index==1 ? AMGet(@"couponPrompts",NO) : index==2 ? AMGet(@"optionalAppUpdate",NO) : (manager && !manager.isHidden);
     [toggle addTarget:self action:@selector(am_toggle:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView=toggle;
     return cell;
@@ -92,6 +149,7 @@ static BOOL AMFocusedPromotion(id model) {
 - (void)am_toggle:(UISwitch *)sender {
     if (sender.tag==0) { AMSet(@"master",sender.on); AMSet(@"splash",sender.on); return; }
     if (sender.tag==1) { AMSet(@"couponPrompts",sender.on); return; }
+    if (sender.tag==2) { AMSet(@"optionalAppUpdate",sender.on); return; }
     if (!sender.on) { [AMFocusedExplorer hideExplorer]; AMFocusedExplorer=nil; return; }
     UIWindowScene *scene=self.view.window.windowScene;
     if (!scene) { sender.on=NO; return; }
