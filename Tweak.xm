@@ -2071,6 +2071,7 @@ static void AMScheduleScan(void) {
         @{@"title": @"通用与外观", @"items": @[
             @{@"key": @"master", @"title": @"总开关", @"detail": @"关闭后本插件功能均停用", @"icon":@"power"},
             @{@"key": @"customRulesEnabled", @"title": @"启用已保存自定义规则", @"detail": @"恢复模式默认关闭；规则保留，开启后才应用", @"icon":@"shield"},
+            @{@"key": @"optionalAppUpdate", @"title": @"屏蔽更新提示", @"detail": @"自动关闭可稍后处理的高德地图版本提示", @"icon":@"bell.slash"},
             @{@"key": @"splash", @"title": @"去开屏广告", @"detail": @"跳过启动时的开屏广告", @"icon":@"bolt.slash"},
             @{@"key": @"liquidGlass", @"title": @"液态玻璃", @"detail": @"设置与点选工具栏；旧系统使用模糊材质", @"icon":@"drop"},
             @{@"key": @"floatingEntry", @"title": @"悬浮设置入口", @"detail": @"可选备用入口；双指长按始终可打开设置", @"icon":@"hand.tap"}
@@ -2972,10 +2973,50 @@ static void AMSchedulePageRescans(void) {
 }
 %end
 %end
+// Only dismiss branded, optional app upgrades. Keep map-data and safety prompts.
+static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
+    if (!AMFeatureEnabled(@"optionalAppUpdate") || alert.preferredStyle != UIAlertControllerStyleAlert ||
+        alert.actions.count != 2 || alert.textFields.count || alert.isBeingDismissed ||
+        alert.presentedViewController || !alert.presentingViewController) return NO;
+    NSString *body = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
+    if (![body containsString:@"高德地图"] ||
+        !([body containsString:@"新版本"] || [body containsString:@"版本更新"] ||
+          [body containsString:@"版本升级"] || [body containsString:@"新版高德地图"])) return NO;
+    for (NSString *token in @[@"强制",@"必须",@"安全",@"无法继续",@"停止服务",@"离线",@"地图数据",
+                                @"地图包",@"语音包",@"车机",@"固件",@"资源包",@"导航数据",@"插件"])
+        if ([body containsString:token]) return NO;
+    UIViewController *host = alert.presentingViewController;
+    for (NSUInteger i=0; host && i<8; i++) {
+        NSString *name = NSStringFromClass(host.class).lowercaseString;
+        if ([name containsString:@"setting"] || [name containsString:@"about"] ||
+            [name containsString:@"version"] || [name containsString:@"upgrade"] ||
+            [name containsString:@"update"] || [host.title containsString:@"设置"] ||
+            [host.title containsString:@"关于"] || [host.title containsString:@"检查更新"]) return NO;
+        UIViewController *child = nil;
+        if ([host isKindOfClass:UINavigationController.class])
+            child = ((UINavigationController *)host).topViewController;
+        else if ([host isKindOfClass:UITabBarController.class])
+            child = ((UITabBarController *)host).selectedViewController;
+        if (!child || child == host) break;
+        host = child;
+    }
+    BOOL later = NO, upgrade = NO;
+    for (UIAlertAction *action in alert.actions) {
+        if (!action.enabled || !action.title.length || action.style == UIAlertActionStyleDestructive) return NO;
+        if ([@[@"稍后再说",@"以后再说",@"暂不更新",@"暂不升级",@"下次再说",@"稍后提醒",@"以后再提醒"] containsObject:action.title]) later = YES;
+        if ([@[@"立即更新",@"立即升级",@"去更新",@"去升级",@"马上更新",@"前往更新"] containsObject:action.title]) upgrade = YES;
+    }
+    return later && upgrade;
+}
+
 %group AM_PageEvents
 %hook UIViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    if ([(UIViewController *)self isKindOfClass:UIAlertController.class] &&
+        AMOptionalUpgradeAlert((UIAlertController *)self)) {
+        [(UIViewController *)self dismissViewControllerAnimated:NO completion:nil];
+    }
     AMSchedulePageRescans();
 }
 %end
