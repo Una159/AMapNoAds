@@ -1,62 +1,81 @@
 #pragma once
-
-// Process only mounted AJX trees. Keep per-window state for reversible changes.
-static char AMExtraState, AMExtraPending;
+static char AMExtraState, AMExtraPending, AMExtraDirty;
 static NSIndexSet *AMExtraEnabled;
 static NSHashTable<UIWindow *> *AMExtraWindows;
 
 static BOOL AMExtraAJX(UIView *v) {
     return [NSStringFromClass(v.class) hasPrefix:@"AJX"];
 }
-static void AMExtraApply(UIWindow *win) {
-    NSMapTable<UIView *,NSArray *> *state=objc_getAssociatedObject(win,&AMExtraState);
-    for (UIView *v in state.keyEnumerator) {
-        NSArray *s=[state objectForKey:v];
-        if ([s[0] boolValue]) v.hidden=NO;
-        else if (CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
+static BOOL AMExtraItem(UIView *v) {
+    return [NSStringFromClass(v.class) isEqualToString:@"WINTabBarItem"];
+}
+static BOOL AMExtraOwned(NSMapTable *state,UIView *v) {
+    return [[(NSArray *)[state objectForKey:v] firstObject] boolValue];
+}
+// Promote only wrappers that fit the same card, never a screen or a list.
+static UIView *AMExtraShell(UIView *v, CGFloat limit) {
+    for (NSUInteger i=0;i<4;i++) {
+        UIView *p=v.superview;
+        if (!AMExtraAJX(p) || [p isKindOfClass:UIScrollView.class] ||
+            p.bounds.size.height>limit || p.bounds.size.height<v.bounds.size.height-1 ||
+            p.bounds.size.width>v.bounds.size.width+42 || p.bounds.size.width<v.bounds.size.width-1) break;
+        BOOL other=NO;
+        for (UIView *b in p.subviews) {
+            if (b==v || b.hidden || b.bounds.size.height<6 || b.bounds.size.width<6) continue;
+            if (!CGRectIntersectsRect(b.frame,v.frame)) { other=YES; break; }
+        }
+        if (other) break;
+        v=p;
     }
-    [state removeAllObjects];
-    if (!AMExtraEnabled.count || win.hidden) return;
-    if (!state) {
-        state=[NSMapTable weakToStrongObjectsMapTable];
-        objc_setAssociatedObject(win,&AMExtraState,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    return v;
+}
+static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
+                         NSDictionary<NSString *,NSMutableArray<UIView *> *> *labels,
+                         NSMapTable<UIView *,NSArray *> *state) {
     CGFloat w=win.bounds.size.width, h=win.bounds.size.height;
-    if (w<300 || h<w) return;
-    NSMutableArray<UIView *> *nodes=[NSMutableArray arrayWithObject:win];
-    NSMutableDictionary<NSString *,NSMutableArray<UIView *> *> *labels=[NSMutableDictionary dictionary];
-    for (NSUInteger i=0;i<nodes.count && i<6000;i++) {
-        UIView *v=nodes[i];
-        if (v.hidden || v.alpha<0.01 || [v isKindOfClass:AMInlineSettingsRow.class]) continue;
-        [nodes addObjectsFromArray:v.subviews];
-        if (!AMExtraAJX(v) && !([v isKindOfClass:UILabel.class] && AMExtraAJX(v.superview))) continue;
-        if (v.bounds.size.height>100 || (v.subviews.count && ![v isKindOfClass:UILabel.class] &&
-            ![NSStringFromClass(v.class) containsString:@"Label"])) continue;
-        NSString *t=AMRowString(v);
-        if (!t.length || t.length>50) continue;
-        if ([t isEqualToString:@"AI长按说话"]) t=@"长按说话";
-        if ([t hasPrefix:@"扫街榜"]) t=@"扫街榜";
-        if ([t containsString:@"全景地图"] && [t containsString:@"上线"]) t=@"全景地图推广";
-        if ([t hasPrefix:@"跟着"] && [t containsString:@"出发"]) t=@"个性化卡片";
-        if ([t isEqualToString:@"每日签到得里程"]) t=@"会员专属里程活动";
-        if ([t isEqualToString:@"天天领现金"] || [t isEqualToString:@"高德超划算"]) t=@"活动推荐栏";
-        if ([t isEqualToString:@"VIP客服"] || [t isEqualToString:@"免取消费"]) t=@"会员卡片";
-        if (!labels[t]) labels[t]=[NSMutableArray array];
-        [labels[t] addObject:v];
-    }
     NSMutableSet<UIView *> *hide=[NSMutableSet set];
-    // Require independent sibling evidence before using geometry for icon-only buttons.
-    BOOL ride=labels[@"你要去哪儿"] || (labels[@"顺风车"] && labels[@"企业用车"]);
-    BOOL mine=labels[@"待评价"] && (labels[@"钱包卡券"] || labels[@"借钱"]);
+    BOOL ride=labels[@"你要去哪儿"] || labels[@"高德打车"] || (labels[@"顺风车"] && labels[@"企业用车"]) ||
+              (labels[@"帮人叫车"] && labels[@"接送机"]);
+    BOOL mine=(labels[@"待评价"] && (labels[@"钱包卡券"] || labels[@"借钱"])) ||
+              labels[@"编辑资料"] || (labels[@"达人任务"] && labels[@"足迹"]);
+    for (UIView *p in nodes) {
+        if (p.window!=win || (p.hidden && !AMExtraOwned(state,p))) continue;
+        CGSize z=p.bounds.size;
+        if (z.width>w*.73 && z.height>=45 && z.height<=105 && p.subviews.count>=5) {
+            NSMutableArray<UIView *> *tabs=[NSMutableArray array];
+            for (UIView *b in p.subviews) if (AMExtraItem(b)) [tabs addObject:b];
+            if (tabs.count==5) {
+                [tabs sortUsingComparator:^NSComparisonResult(UIView *a,UIView *b) {
+                    return [@(CGRectGetMidX(a.frame)) compare:@(CGRectGetMidX(b.frame))];
+                }];
+                for (NSUInteger k=1;k<=3;k++) if ([AMExtraEnabled containsIndex:300+k]) [hide addObject:tabs[k]];
+            }
+        }
+        if (ride && [AMExtraEnabled containsIndex:507] && AMExtraAJX(p) &&
+            fabs(z.width-w+16)<5 && fabs(z.height-102)<5) {
+            for (UIView *member in labels[@"会员卡片"]) {
+                if (member.window!=win) continue;
+                CGRect box=[member convertRect:member.bounds toView:p];
+                if (box.origin.y>z.height && box.origin.y<z.height+138 &&
+                    [member isDescendantOfView:p.superview]) {
+                    [hide addObject:AMExtraShell(p,128)]; break;
+                }
+            }
+        }
+        if (!ride || !AMExtraAJX(p) || z.width<32 || z.width>48 || z.height<110 || z.height>136) continue;
+        CGRect r=[p convertRect:p.bounds toView:win];
+        if (fabs(CGRectGetMidX(r)-(w-25))<6 && fabs(r.origin.y-win.safeAreaInsets.top-8)<18 &&
+            [AMExtraEnabled containsIndexesInRange:NSMakeRange(409,3)]) [hide addObject:p];
+    }
     for (NSUInteger tag=AMExtraEnabled.firstIndex;tag!=NSNotFound;tag=[AMExtraEnabled indexGreaterThanIndex:tag]) {
         NSString *title=AMExtraGroups()[tag/100-3][tag%100+1];
         if (tag>=400 && tag<600 && !ride) continue;
         if (tag>=600 && !mine) continue;
         if ((tag==602 || tag==603) && labels[@"设置"].count && labels[@"足迹设置"].count) continue;
-        if ((tag>=409 && tag<=411) || tag>=612) {
+        if ((tag>=409 && tag<=411) || (tag>=612 && tag<=613)) {
             BOOL side=tag<600;
             for (UIView *v in nodes) {
-                if (!AMExtraAJX(v) || v.hidden || v.bounds.size.width>50 || v.bounds.size.width<30) continue;
+                if (v.window!=win || !AMExtraAJX(v) || (v.hidden && !AMExtraOwned(state,v)) || v.bounds.size.width>50 || v.bounds.size.width<30) continue;
                 CGRect f=[v convertRect:v.bounds toView:win];
                 if (f.size.height<30 || f.size.height>50 || fabs(f.size.width-f.size.height)>8) continue;
                 if (side ? (fabs(CGRectGetMidX(f)-(w-25))>5 || f.origin.y>210) :
@@ -76,13 +95,18 @@ static void AMExtraApply(UIWindow *win) {
             }
             continue;
         }
-        for (UIView *leaf in labels[title]) {
+        NSArray *matches=labels[title];
+        if (tag==611) matches=[(matches ?: @[]) arrayByAddingObjectsFromArray:labels[@"高德超划算"] ?: @[]];
+        for (UIView *leaf in matches) {
+            if (leaf.window!=win) continue;
             CGFloat minW=0,maxW=w+2,minH=0,maxH=0;
             NSArray *anchors=nil;
             if (tag==300) { minW=34; maxW=78; minH=34; maxH=88; }
             else if (tag<400) { minW=w*.13; maxW=w*.27; minH=44; maxH=82; anchors=@[@"首页",@"我的",@"探索",@"打车"]; }
             else if (tag<402) { minW=w*.36; maxW=w*.52; minH=32; maxH=68; anchors=@[@"回家",@"上班"]; }
             else if (tag<409) { minW=w*.15; maxW=w*.29; minH=55; maxH=96; anchors=@[@"顺风车",@"秒送",@"企业用车",@"助老打车",@"福利中心",@"包时用车"]; }
+            else if (tag==412) { minW=120; maxW=w*.55; minH=32; maxH=52; }
+            else if (tag==614) { minW=72; maxW=w*.30; minH=65; maxH=95; }
             else if (tag==504 || tag==505) { minW=w*.35; maxW=w*.52; minH=125; maxH=205; }
             else if (tag==602 || tag==603) { minW=w*.28; maxW=w*.52; minH=37; maxH=56; anchors=@[@"语音包",@"车标"]; }
             else if (tag>=604 && tag<=608) { minW=w*.15; maxW=w*.24; minH=45; maxH=85; anchors=@[@"订单",@"收藏",@"待评价",@"钱包卡券",@"借钱"]; }
@@ -93,21 +117,27 @@ static void AMExtraApply(UIWindow *win) {
                     case 501: minH=165; maxH=230; break;
                     case 502: minH=100; maxH=150; break;
                     case 503: minH=270; maxH=350; break;
+                    case 506: minH=56; maxH=92; break;
+                    case 507: minH=80; maxH=119; break;
                     case 600: minH=92; maxH=170; break;
                     case 601: case 609: minH=92; maxH=125; break;
                     case 610: minH=82; maxH=160; break;
-                    case 611: minH=70; maxH=100; break;
+                    case 611: minH=70; maxH=118; break;
                     default: continue;
                 }
             }
             for (UIView *v=leaf;v && v!=win;v=v.superview) {
                 CGSize z=v.bounds.size;
-                if (z.height>maxH+1 || z.width>maxW+1) break;
-                if (z.width<minW || z.height<minH || !AMExtraAJX(v) || v.hidden) continue;
+                if (z.height>maxH+1 || z.width>maxW+1) {
+                    if ((tag==611 && z.height<120) || (tag==507 && z.height<119)) continue;
+                    break;
+                }
+                if (z.width<minW || z.height<minH || (!AMExtraAJX(v) && !(tag==611 && [v isKindOfClass:UIScrollView.class])) || (v.hidden && !AMExtraOwned(state,v))) continue;
                 CGRect f=[v convertRect:v.bounds toView:win];
                 if ((tag==602 || tag==603) && v.superview.bounds.size.width>w*.57) continue;
                 if (tag==300 && (f.origin.x<w*.72 || f.origin.y>h*.52)) continue;
                 if (tag>300 && tag<400 && CGRectGetMaxY(f)<h-105) continue;
+                if (tag==412 && (f.origin.x>22 || f.origin.y<h*.19 || f.origin.y>h*.78)) continue;
                 if (anchors) {
                     BOOL paired=NO;
                     for (NSString *other in anchors) {
@@ -117,16 +147,56 @@ static void AMExtraApply(UIWindow *win) {
                     }
                     if (!paired) continue;
                 }
+                if (tag==412 || tag==502 || tag==506 || tag==507 || tag==600 || tag==601 || (tag>=609 && tag<=611))
+                    v=AMExtraShell(v,maxH+16);
                 [hide addObject:v];
                 break;
             }
         }
     }
+    // Collapse complete rows including their dividers and page dots.
+    for (NSUInteger level=0;level<3;level++) {
+        BOOL added=NO;
+        for (UIView *v in hide.allObjects) {
+            UIView *p=v.superview;
+            if (!AMExtraAJX(p) || [hide containsObject:p] || [p isKindOfClass:UIScrollView.class] ||
+                p.bounds.size.width<w*.76 || p.bounds.size.height>205 || p.subviews.count>16 ||
+                (p.hidden && !AMExtraOwned(state,p))) continue;
+            CGFloat covered=0;
+            BOOL keep=NO;
+            for (UIView *b in p.subviews) {
+                if ([hide containsObject:b]) { covered+=b.bounds.size.width; continue; }
+                if (b.hidden || b.alpha<0.01 || b.bounds.size.height<9 || b.bounds.size.width<5) continue;
+                keep=YES; break;
+            }
+            if (!keep && covered>=p.bounds.size.width*.66) { [hide addObject:p]; added=YES; }
+        }
+        if (!added) break;
+    }
+    BOOL changed=NO;
+    for (UIView *v in state.keyEnumerator) {
+        if (AMExtraOwned(state,v) && ![hide containsObject:v]) { changed=YES; break; }
+    }
+    for (UIView *v in hide) if (!AMExtraOwned(state,v) || !v.hidden) { changed=YES; break; }
+    if (!changed) {
+        for (UIView *v in state.keyEnumerator) {
+            NSArray *s=[state objectForKey:v];
+            if (s.count==3 && CGRectEqualToRect(v.frame,[s[1] CGRectValue])) v.frame=[s[2] CGRectValue];
+        }
+        return;
+    }
+    for (UIView *v in state.keyEnumerator) {
+        NSArray *s=[state objectForKey:v];
+        if ([s[0] boolValue]) {
+            if (![hide containsObject:v]) v.hidden=NO;
+        } else if (CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
+    }
+    [state removeAllObjects];
     NSMutableSet<UIView *> *parents=[NSMutableSet set];
     for (UIView *v in hide) {
-        if (!v.superview || v.hidden) continue;
+        if (!v.superview || v.window!=win) continue;
         [state setObject:@[@YES] forKey:v];
-        v.hidden=YES;
+        if (!v.hidden) v.hidden=YES;
         [parents addObject:v.superview];
     }
     for (UIView *p in parents) {
@@ -172,15 +242,79 @@ static void AMExtraApply(UIWindow *win) {
     }
 }
 
+static void AMExtraQueue(UIWindow *win);
+static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUInteger start,
+                         NSMutableDictionary<NSString *,NSMutableArray<UIView *> *> *labels,
+                         NSMutableArray<UIView *> *candidates) {
+    NSMapTable<UIView *,NSArray *> *state=objc_getAssociatedObject(win,&AMExtraState);
+    if (!state) {
+        state=[NSMapTable weakToStrongObjectsMapTable];
+        objc_setAssociatedObject(win,&AMExtraState,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL busy=[NSRunLoop.mainRunLoop.currentMode isEqualToString:UITrackingRunLoopMode];
+    NSUInteger i=start;
+    CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+0.0015;
+    if (!AMExtraEnabled.count) { [nodes removeAllObjects]; [labels removeAllObjects]; [candidates removeAllObjects]; }
+    if (AMExtraEnabled.count && (win.hidden || win.bounds.size.width>win.bounds.size.height)) {
+        objc_setAssociatedObject(win,&AMExtraPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    while (!busy && i<nodes.count && i<start+300 && CFAbsoluteTimeGetCurrent()<deadline) {
+        UIView *v=nodes[i++];
+        if ((v.hidden && !AMExtraOwned(state,v)) || v.alpha<0.01 || [v isKindOfClass:AMInlineSettingsRow.class] ||
+            v.window!=win || [v isKindOfClass:UITableView.class]) continue;
+        if ([v isKindOfClass:UIScrollView.class] && ((UIScrollView *)v).decelerating && v.window==win) {
+            busy=YES; i--; break;
+        }
+        [nodes addObjectsFromArray:v.subviews];
+        CGSize size=v.bounds.size;
+        if ((size.width>=29 && size.width<=54 && size.height>=29 && size.height<=152) ||
+            (size.width>win.bounds.size.width*.73 && size.height>=45 && size.height<=107 && (v.subviews.count>=5 || size.height>=97)))
+            [candidates addObject:v];
+        if (!AMExtraAJX(v) && ![v isKindOfClass:UILabel.class]) continue;
+        if (v.bounds.size.height>100 || (v.subviews.count && ![v isKindOfClass:UILabel.class] &&
+            ![NSStringFromClass(v.class) containsString:@"Label"])) continue;
+        NSString *t=AMRowString(v);
+        if (!t.length || t.length>50) continue;
+        if ([t containsString:@"你要去哪"]) t=@"你要去哪儿";
+        if ([t containsString:@"编辑资料"]) t=@"编辑资料";
+        if ([t isEqualToString:@"AI长按说话"]) t=@"长按说话";
+        if ([t hasPrefix:@"扫街榜"]) t=@"扫街榜";
+        if ([t containsString:@"全景地图"] || [t isEqualToString:@"抢先用"] || [t containsString:@"沉浸体验噜"]) t=@"全景地图推广";
+        if ([t hasPrefix:@"出行无忧"] || [t containsString:@"异地特权生效"]) t=@"出行无忧横幅";
+        if ([t hasPrefix:@"包车游"] || [t hasPrefix:@"双旦超划算"] || [t hasPrefix:@"国际接送机"] ||
+            [t containsString:@"出行预备"] || [t containsString:@"出行预告"] || [t containsString:@"赠送好友"]) t=@"打车轮播推广";
+        if ([t containsString:@"建议后排落座"] || [t isEqualToString:@"实名认证"]) t=@"地图左下提示条";
+        if ([t hasPrefix:@"跟着"] && [t containsString:@"出发"]) t=@"个性化卡片";
+        if ([t isEqualToString:@"每日签到得里程"]) t=@"会员专属里程活动";
+        if ([t isEqualToString:@"天天领现金"]) t=@"活动推荐栏";
+        if ([t isEqualToString:@"VIP客服"] || [t isEqualToString:@"免取消费"]) t=@"会员卡片";
+        if (!labels[t]) labels[t]=[NSMutableArray array];
+        [labels[t] addObject:v];
+    }
+    if (busy || i<nodes.count) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(busy?110:12)*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            AMExtraSlice(win,nodes,i,labels,candidates);
+        });
+        return;
+    }
+    [UIView performWithoutAnimation:^{ AMExtraApply(win,candidates,labels,state); }];
+    objc_setAssociatedObject(win,&AMExtraPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(win,&AMExtraDirty)) AMExtraQueue(win);
+}
 static void AMExtraQueue(UIWindow *win) {
-    if (!win || objc_getAssociatedObject(win,&AMExtraPending)) return;
+    if (!win) return;
+    if (objc_getAssociatedObject(win,&AMExtraPending)) {
+        objc_setAssociatedObject(win,&AMExtraDirty,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     objc_setAssociatedObject(win,&AMExtraPending,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIWindow *weakWin=win;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         UIWindow *current=weakWin;
         if (!current) return;
-        [UIView performWithoutAnimation:^{ AMExtraApply(current); }];
-        objc_setAssociatedObject(current,&AMExtraPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(current,&AMExtraDirty,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        AMExtraSlice(current,[NSMutableArray arrayWithObject:current],0,[NSMutableDictionary dictionary],[NSMutableArray array]);
     });
 }
 static void AMExtraRefresh(void) {
@@ -194,9 +328,18 @@ static void AMExtraRefresh(void) {
     AMExtraEnabled=enabled;
     for (UIWindow *win in AMExtraWindows.allObjects) AMExtraQueue(win);
 }
-static void AMExtraAttached(UIWindow *win) {
-    if (!win) return;
+static void AMExtraAttached(UIView *card) {
+    UIWindow *win=card.window;
+    if (!win || win.windowLevel!=UIWindowLevelNormal || [NSStringFromClass(win.class) hasPrefix:@"FLEX"]) return;
     if (!AMExtraWindows) AMExtraWindows=[NSHashTable weakObjectsHashTable];
     if (![AMExtraWindows containsObject:win]) [AMExtraWindows addObject:win];
-    if (AMExtraEnabled.count) AMExtraQueue(win);
+    if (!AMExtraEnabled.count) return;
+    CGSize z=card.bounds.size;
+    if (!CGRectIsEmpty(card.bounds) && (z.width<30 || z.height<26)) return;
+    if (objc_getAssociatedObject(win,&AMExtraPending)) {
+        if (z.width>=win.bounds.size.width*.72 && z.height>=45)
+            objc_setAssociatedObject(win,&AMExtraDirty,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    AMExtraQueue(win);
 }

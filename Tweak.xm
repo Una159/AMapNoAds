@@ -2918,7 +2918,7 @@ static void AMQueueSettingsList(UIView *source) {
                 UIScrollView *list=weakList;
                 if (!list) return;
                 if (delay.doubleValue>0.5) objc_setAssociatedObject(list,&AMSettingsPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                if (list.window) AMResolveList(list);
+                if (list.window && !list.dragging && !list.decelerating && !list.tracking) AMResolveList(list);
             });
         }
         return;
@@ -2939,31 +2939,31 @@ static void AMFindSettingsCard(UIView *root) {
 
 #import "Sources/AMExtraVisibility.h"
 
+%group AM_ExtraTabs
+%hook WINTabBar
+- (void)didMoveToWindow {
+    %orig;
+    AMExtraAttached((UIView *)self);
+}
+%end
+%end
+
 %group AM_InlineAJX
 %hook AJXContainerView
 - (void)didMoveToWindow {
     %orig;
-    AMExtraAttached(((UIView *)self).window);
+    AMExtraAttached((UIView *)self);
     UIView *card=(UIView *)self;
     if (!card.window) return;
-    if (card.bounds.size.width<280 || card.bounds.size.height<46 || card.bounds.size.height>62) {
-        if (CGRectIsEmpty(card.bounds)) {
-            __weak UIView *pending=card;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                UIView *ready=pending;
-                if (ready.window && ready.bounds.size.width>=280 && ready.bounds.size.height>=46 && ready.bounds.size.height<=62)
-                    AMQueueSettingsList(ready);
-            });
-        }
-        return;
-    }
-    AMQueueSettingsList(card);
+    // Only an inset account card can anchor the settings list.
+    if (!CGRectIsEmpty(card.bounds) && (fabs(card.bounds.size.height-52)>3 ||
+        fabs(card.bounds.size.width-card.window.bounds.size.width+16)>5)) return;
     __weak UIView *weakCard=card;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *candidate=weakCard;
-        if (candidate.window && candidate.bounds.size.height>=46 && candidate.bounds.size.height<=62) {
-            if (!AMMountSettingsCard(candidate)) AMQueueSettingsList(candidate);
-        }
+        if (!candidate.window || candidate.hidden || fabs(candidate.bounds.size.height-52)>3 ||
+            fabs(candidate.bounds.size.width-candidate.window.bounds.size.width+16)>5) return;
+        if (!AMMountSettingsCard(candidate)) AMQueueSettingsList(candidate);
     });
 }
 - (void)willMoveToSuperview:(UIView *)parent {
@@ -3050,6 +3050,13 @@ static void AMInstallLiveHooks(void) {
         AMMethodMatches(widget,@selector(shouldShowItemForModel:),'B',1)) {
         AMWidgetReady=YES;
         %init(AM_FocusedAds);
+    }
+    static BOOL tabReady=NO;
+    Class tabClass=NSClassFromString(@"WINTabBar");
+    if (!tabReady && [tabClass isSubclassOfClass:UIView.class] &&
+        AMMethodMatches(tabClass,@selector(didMoveToWindow),'v',0)) {
+        tabReady=YES;
+        %init(AM_ExtraTabs);
     }
     static BOOL inlineReady=NO;
     Class container=NSClassFromString(@"AJXContainerView");
