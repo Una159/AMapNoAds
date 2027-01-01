@@ -2797,13 +2797,6 @@ static void AMResolveList(UIScrollView *list) {
     for (UIView *v in prior) if ([v isDescendantOfView:list]) v.hidden=NO;
     [prior removeAllObjects];
     UIButton *oldButton=objc_getAssociatedObject(list,&AMSettingsFallback);
-    if (oldButton.superview==list && oldButton.tag==73142) {
-        UIEdgeInsets inset=list.contentInset;
-        inset.bottom-=60;
-        list.contentInset=inset;
-    }
-    [oldButton removeFromSuperview];
-    objc_setAssociatedObject(list,&AMSettingsFallback,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSMutableArray<UIView *> *nodes=[NSMutableArray arrayWithObject:list];
     NSMutableDictionary<NSNumber *,UIView *> *rows=[NSMutableDictionary dictionary];
     CGFloat w=list.bounds.size.width;
@@ -2811,7 +2804,7 @@ static void AMResolveList(UIScrollView *list) {
     BOOL lane=NO,restriction=NO;
     for (NSUInteger i=0;i<nodes.count && i<1800;i++) {
         UIView *v=nodes[i];
-        if (v.hidden || v.alpha<0.01) continue;
+        if (v==oldButton || v.hidden || v.alpha<0.01) continue;
         if ([v isKindOfClass:AMInlineSettingsRow.class]) return;
         if (v!=list && [v isKindOfClass:UIScrollView.class] && v.bounds.size.height>240) continue;
         [nodes addObjectsFromArray:v.subviews];
@@ -2886,6 +2879,13 @@ static void AMResolveList(UIScrollView *list) {
     // A shortened settings page can contain only navigation and account.
     BOOL shortList=rows[@1] && ((lane && restriction) || (rows[@0] && (lane || restriction)));
     if (!settingsList && !shortList) return;
+    if (oldButton.superview==list && oldButton.tag==73142) {
+        UIEdgeInsets inset=list.contentInset;
+        inset.bottom-=60;
+        list.contentInset=inset;
+    }
+    [oldButton removeFromSuperview];
+    objc_setAssociatedObject(list,&AMSettingsFallback,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!AMSettingsLists) AMSettingsLists=[NSHashTable weakObjectsHashTable];
     [AMSettingsLists addObject:list];
     UIView *account=rows[@1];
@@ -3062,31 +3062,44 @@ static void AMFindSettingsCard(UIView *root) {
 %end
 %end
 
+// Persistent access to the plugin's own panel, only in the previously recognized settings controller.
+static char AMFixedSettingsAccessKey;
 static void AMEnsureSettingsAccess(UIViewController *owner) {
-    if (!owner.viewIfLoaded.window || owner.isBeingDismissed) return;
-    AMFindSettingsCard(owner.viewIfLoaded);
+    UIView *root=owner.viewIfLoaded;
+    if (!root.window || owner.isBeingDismissed) return;
+    AMFindSettingsCard(root);
+    UIButton *fixed=objc_getAssociatedObject(owner,&AMFixedSettingsAccessKey);
+    if (!owner.navigationController || owner.navigationController.navigationBarHidden) {
+        if (!fixed || fixed.superview!=root) {
+            [fixed removeFromSuperview];
+            fixed=[UIButton buttonWithType:UIButtonTypeSystem];
+            fixed.accessibilityIdentifier=@"AMPluginFixedAccess";
+            [fixed setTitle:@"人民的高德" forState:UIControlStateNormal];
+            fixed.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+            fixed.translatesAutoresizingMaskIntoConstraints=NO;
+            [fixed addTarget:owner action:NSSelectorFromString(@"am_openSettings") forControlEvents:UIControlEventTouchUpInside];
+            [root addSubview:fixed];
+            [NSLayoutConstraint activateConstraints:@[
+                [fixed.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-14],
+                [fixed.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:1],
+                [fixed.heightAnchor constraintEqualToConstant:44],
+                [fixed.widthAnchor constraintGreaterThanOrEqualToConstant:100]
+            ]];
+            objc_setAssociatedObject(owner,&AMFixedSettingsAccessKey,fixed,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [root bringSubviewToFront:fixed];
+        return;
+    }
+    [fixed removeFromSuperview];
+    objc_setAssociatedObject(owner,&AMFixedSettingsAccessKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UINavigationItem *item=owner.navigationItem;
-    if (!owner.navigationController || owner.navigationController.navigationBarHidden) return;
     NSMutableArray<UIBarButtonItem *> *buttons=[NSMutableArray arrayWithArray:item.rightBarButtonItems ?: @[]];
-    UIBarButtonItem *ours=nil;
-    for (UIBarButtonItem *b in buttons)
-        if (b.target==owner && b.action==NSSelectorFromString(@"am_openSettings")) ours=b;
-    BOOL visible=NO;
-    for (UIView *entry in AMMountedEntries.allObjects)
-        if (entry.window && !entry.hidden && entry.alpha>0.01 && [entry isDescendantOfView:owner.viewIfLoaded]) { visible=YES; break; }
-    for (UIScrollView *list in AMSettingsLists.allObjects) {
-        if (![list isDescendantOfView:owner.viewIfLoaded]) continue;
-        UIView *entry=objc_getAssociatedObject(list,&AMSettingsFallback);
-        if (entry.window && !entry.hidden && entry.alpha>0.01) { visible=YES; break; }
+    for (UIBarButtonItem *button in buttons) {
+        if (button.target==owner && button.action==NSSelectorFromString(@"am_openSettings")) return;
     }
-    if (visible && ours) {
-        [buttons removeObject:ours];
-        item.rightBarButtonItems=buttons;
-    } else if (!visible && !ours) {
-        UIBarButtonItem *entry=[[UIBarButtonItem alloc] initWithTitle:@"人民的高德" style:UIBarButtonItemStylePlain target:owner action:NSSelectorFromString(@"am_openSettings")];
-        [buttons addObject:entry];
-        item.rightBarButtonItems=buttons;
-    }
+    UIBarButtonItem *entry=[[UIBarButtonItem alloc] initWithTitle:@"人民的高德" style:UIBarButtonItemStylePlain target:owner action:NSSelectorFromString(@"am_openSettings")];
+    [buttons addObject:entry];
+    item.rightBarButtonItems=buttons;
 }
 static void AMInstallSettingsButton(UIViewController *controller) {
     AMFindSettingsCard(controller.viewIfLoaded);
