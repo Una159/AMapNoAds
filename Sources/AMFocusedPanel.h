@@ -149,7 +149,7 @@ static void AMExtraRefresh(void);
         [field addTarget:weakSelf action:@selector(am_phraseChanged:) forControlEvents:UIControlEventEditingChanged];
     }];
     UITextField *input=alert.textFields.firstObject;
-    UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"我知道了" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"验证并继续" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         AMFocusedPanel *panel=weakSelf;
         if (![input.text isEqualToString:AMUsagePhrase]) { [panel am_closePanel]; return; }
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:AMUsageKey];
