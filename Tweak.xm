@@ -1,3 +1,4 @@
+#import <QuartzCore/QuartzCore.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -2317,7 +2318,9 @@ static void AMBeginBatchProbe(UIWindow *window) { AMBeginProbe(window, YES, YES,
 static void AMBeginCategoryProbe(UIWindow *window, NSString *group) { AMBeginProbe(window, YES, YES, group); }
 
 #import "Sources/AMFocusedPanel.h"
+static void AMFindSettingsCard(UIView *root);
 static void AMPresentSettings(UIWindow *window) {
+    AMFindSettingsCard(window.rootViewController.viewIfLoaded);
     UIViewController *top=AMPresenter(window);
     if (!top || !top.viewIfLoaded.window || top.isBeingPresented || top.isBeingDismissed ||
         top.presentedViewController || [top isKindOfClass:UIAlertController.class] ||
@@ -2501,6 +2504,7 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
 @property(nonatomic) CGFloat appliedHeight;
 @end
 
+static char AMSettingsFallback, AMResolvedIndex;
 static BOOL AMMountSettingsCard(UIView *account);
 
 @implementation AMInlineSettingsRow
@@ -2547,7 +2551,8 @@ static BOOL AMCardContains(UIView *root, NSSet *terms, UILabel *__autoreleasing 
     for (NSUInteger i=0; i<queue.count && i<96; ++i) {
         UIView *v=queue[i];
         if (v.hidden || v.alpha<0.01) continue;
-        if (AMMatchesText(v,terms)) {
+        NSNumber *index=objc_getAssociatedObject(v,&AMResolvedIndex);
+        if ((index && [terms containsObject:AMHideTitles()[index.unsignedIntegerValue]]) || AMMatchesText(v,terms)) {
             if (sample && [v isKindOfClass:UILabel.class]) *sample=(UILabel *)v;
             return YES;
         }
@@ -2627,7 +2632,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
             [p isKindOfClass:UICollectionView.class]) return NO;
         if ([p isKindOfClass:UIScrollView.class]) { scroll=(UIScrollView *)p; break; }
     }
-    if (!scroll || (host!=scroll && host.superview!=scroll) ||
+    if (!scroll || objc_getAssociatedObject(scroll,&AMSettingsFallback) ||
         [host isKindOfClass:UIStackView.class] || !CGAffineTransformIsIdentity(host.transform)) return NO;
     CGRect a=account.frame;
     CGFloat width=scroll.bounds.size.width;
@@ -2722,12 +2727,180 @@ static BOOL AMMountSettingsCard(UIView *account) {
     return YES;
 }
 
+// Some AJX pages draw text in layers and add several wrappers per section.
+static char AMSettingsPending, AMSettingsHidden;
+static NSHashTable<UIScrollView *> *AMSettingsLists;
+static NSString *AMRowString(UIView *v) {
+    NSString *s=nil;
+    if ([v isKindOfClass:UILabel.class]) s=((UILabel *)v).text;
+    else if ([NSStringFromClass(v.class) hasPrefix:@"AJX"]) {
+        if ([NSStringFromClass(v.class) containsString:@"Label"])
+            s=AMText(AMReadObject(v,@"text")) ?: AMText(AMReadObject(v,@"attributedText"));
+        if (!s.length && [v.layer isKindOfClass:CATextLayer.class]) s=AMText(((CATextLayer *)v.layer).string);
+        if (!s.length && !v.subviews.count) {
+            id model=AMReadObject(AMReadObject(v,@"element"),@"propertyModel");
+            id props=AMReadObject(model,@"attributeProps");
+            if ([props isKindOfClass:NSDictionary.class]) s=AMText(props[@"text"]) ?: AMText(props[@"title"]);
+        }
+    }
+    return AMText(s) ?: AMText(v.accessibilityLabel);
+}
+static void AMResolveList(UIScrollView *list) {
+    if (!list.window || list.hidden || list.bounds.size.width<280 || list.bounds.size.height<240) return;
+    NSHashTable<UIView *> *prior=objc_getAssociatedObject(list,&AMSettingsHidden);
+    for (UIView *v in prior) if ([v isDescendantOfView:list]) v.hidden=NO;
+    [prior removeAllObjects];
+    UIButton *oldButton=objc_getAssociatedObject(list,&AMSettingsFallback);
+    if (oldButton.superview==list && oldButton.tag==73142) {
+        UIEdgeInsets inset=list.contentInset;
+        inset.bottom-=60;
+        list.contentInset=inset;
+    }
+    [oldButton removeFromSuperview];
+    objc_setAssociatedObject(list,&AMSettingsFallback,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray<UIView *> *nodes=[NSMutableArray arrayWithObject:list];
+    NSMutableDictionary<NSNumber *,UIView *> *rows=[NSMutableDictionary dictionary];
+    CGFloat w=list.bounds.size.width;
+    NSMutableArray<UIView *> *cards=[NSMutableArray array];
+    for (NSUInteger i=0;i<nodes.count && i<1800;i++) {
+        UIView *v=nodes[i];
+        if (v.hidden || v.alpha<0.01) continue;
+        if ([v isKindOfClass:AMInlineSettingsRow.class]) return;
+        if (v!=list && [v isKindOfClass:UIScrollView.class] && v.bounds.size.height>240) continue;
+        [nodes addObjectsFromArray:v.subviews];
+        CGFloat h=v.bounds.size.height;
+        if (fabs(v.bounds.size.width-w+16)<4 && h>=49 && h<=192 &&
+            [NSStringFromClass(v.class) hasPrefix:@"AJX"]) [cards addObject:v];
+        if (h>64 || v==list || h<10) continue;
+        NSString *label=AMRowString(v);
+        if (!label.length) continue;
+        NSUInteger idx=[AMHideTitles() indexOfObject:label];
+        if ([label isEqualToString:@"帐号与安全"]) idx=1;
+        if (idx==NSNotFound) continue;
+        for (UIView *p=v;p && p!=list;p=p.superview) {
+            CGSize size=p.bounds.size;
+            if (size.height>66) break;
+            if (idx==0 ? (size.width>=72 && size.width<w*0.6 && size.height>=14) :
+                (size.width>=w*0.85 && size.height>=38)) rows[@(idx)]=p;
+        }
+    }
+    // Require the full section sequence and the separate switch-account card.
+    // Recover the 44pt row wrappers when AJX exposes no UILabel text.
+    if (cards.count>=5 && cards.count<=100) for (UIView *account in cards) {
+        if (fabs(account.bounds.size.height-52)>2) continue;
+        CGRect a=[account convertRect:account.bounds toView:list];
+        if (fabs(a.origin.x-8)>3) continue;
+        for (NSArray<NSNumber *> *heights in @[@[@172,@96,@184,@96],@[@184,@184,@96]]) {
+            NSMutableArray<UIView *> *sections=[NSMutableArray array];
+            CGFloat y=CGRectGetMaxY(a)+8;
+            for (NSNumber *height in [heights arrayByAddingObject:@52]) {
+                UIView *match=nil;
+                for (UIView *card in cards) {
+                    if (fabs(card.bounds.size.height-height.doubleValue)>3) continue;
+                    CGRect r=[card convertRect:card.bounds toView:list];
+                    if (fabs(r.origin.x-a.origin.x)<2 && fabs(r.origin.y-y)<3) { match=card; break; }
+                }
+                if (!match) break;
+                [sections addObject:match];
+                y=CGRectGetMaxY([match convertRect:match.bounds toView:list])+8;
+            }
+            if (sections.count!=heights.count+1) continue;
+            BOOL confirmed=rows.count>=2 || AMCardContains(sections.lastObject,[NSSet setWithObject:@"切换账号"],NULL) ||
+                AMCardContains(list.superview,[NSSet setWithObject:@"设置"],NULL);
+            NSMutableDictionary<NSNumber *,UIView *> *geometry=[NSMutableDictionary dictionary];
+            geometry[@1]=account;
+            NSArray<NSArray *> *groups=heights.count==4 ? @[@[@2],@[@4,@5],@[@6,@7,@8,@9],@[@10,@11]] :
+                @[@[@2,@3,@4,@5],@[@6,@7,@8,@9],@[@10,@11]];
+            for (NSUInteger k=0;k<groups.count;k++) {
+                UIView *section=sections[k];
+                for (NSUInteger n=0;n<groups[k].count;n++) {
+                    NSNumber *key=groups[k][n];
+                    CGFloat cy=groups[k].count==1 ? 138 : 26+44*n;
+                    for (UIView *item in nodes) {
+                        if (fabs(item.bounds.size.height-44)>2 || item.bounds.size.width<w-25 ||
+                            ![item isDescendantOfView:section]) continue;
+                        if (fabs(CGRectGetMidY([item convertRect:item.bounds toView:section])-cy)<3) {
+                            geometry[key]=item; break;
+                        }
+                    }
+                }
+            }
+            if (!confirmed && geometry.count!=(heights.count==4 ? 10u : 11u)) continue;
+            [rows addEntriesFromDictionary:geometry];
+            break;
+        }
+        if (rows[@1]==account && rows.count>=6) break;
+    }
+    if (rows.count<3 || (!rows[@1] && !rows[@2]) || (!rows[@8] && !rows[@9] && !rows[@11])) return;
+    if (!AMSettingsLists) AMSettingsLists=[NSHashTable weakObjectsHashTable];
+    [AMSettingsLists addObject:list];
+    UIView *account=rows[@1];
+    for (NSNumber *key in rows)
+        objc_setAssociatedObject(rows[key],&AMResolvedIndex,key,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL mounted=account && AMMountSettingsCard(account);
+    for (UIView *item in rows.allValues)
+        objc_setAssociatedObject(item,&AMResolvedIndex,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (mounted) return;
+    if (!prior) {
+        prior=[NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(list,&AMSettingsHidden,prior,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (NSNumber *key in rows) {
+        UIView *target=rows[key];
+        if (target.hidden || !AMGet(AMHideKey(key.unsignedIntegerValue),NO)) continue;
+        [prior addObject:target];
+        target.hidden=YES;
+    }
+    if (account) {
+        UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+        button.frame=account.frame;
+        button.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
+        button.layer.cornerRadius=8;
+        button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+        [button setTitle:@"   AMapNoAds" forState:UIControlStateNormal];
+        button.tintColor=UIColor.labelColor;
+        [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            UIView *sender=(UIView *)action.sender;
+            if (sender.window) AMPresentSettings(sender.window);
+        }] forControlEvents:UIControlEventTouchUpInside];
+        if ([prior containsObject:account]) {
+            [account.superview addSubview:button];
+        } else {
+            button.tag=73142;
+            button.frame=CGRectMake(8,list.contentSize.height+4,w-16,52);
+            UIEdgeInsets inset=list.contentInset;
+            inset.bottom+=60;
+            list.contentInset=inset;
+            [list addSubview:button];
+        }
+        objc_setAssociatedObject(list,&AMSettingsFallback,button,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+static void AMQueueSettingsList(UIView *source) {
+    for (UIView *p=source;p;p=p.superview) {
+        if (![p isKindOfClass:UIScrollView.class] || p.bounds.size.height<240) continue;
+        if (objc_getAssociatedObject(p,&AMSettingsPending)) return;
+        objc_setAssociatedObject(p,&AMSettingsPending,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIScrollView *weakList=(UIScrollView *)p;
+        for (NSNumber *delay in @[@0.05,@0.55]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                UIScrollView *list=weakList;
+                if (!list) return;
+                if (delay.doubleValue>0.5) objc_setAssociatedObject(list,&AMSettingsPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (list.window) AMResolveList(list);
+            });
+        }
+        return;
+    }
+}
+
 static void AMFindSettingsCard(UIView *root) {
     if (!root.window) return;
     NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:root];
     for (NSUInteger i=0;i<queue.count && i<900;i++) {
         UIView *v=queue[i];
         if (v.hidden || v.alpha<0.01) continue;
+        if ([v isKindOfClass:UIScrollView.class]) AMQueueSettingsList(v);
         if (v.bounds.size.height>=46 && v.bounds.size.height<=62 && AMMountSettingsCard(v)) return;
         [queue addObjectsFromArray:v.subviews];
     }
@@ -2738,13 +2911,24 @@ static void AMFindSettingsCard(UIView *root) {
 - (void)didMoveToWindow {
     %orig;
     UIView *card=(UIView *)self;
-    if (!card.window || card.bounds.size.width<300 ||
-        card.bounds.size.height<46 || card.bounds.size.height>62) return;
+    if (!card.window) return;
+    if (card.bounds.size.width<280 || card.bounds.size.height<46 || card.bounds.size.height>62) {
+        if (CGRectIsEmpty(card.bounds)) {
+            __weak UIView *pending=card;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIView *ready=pending;
+                if (ready.window && ready.bounds.size.width>=280 && ready.bounds.size.height>=46 && ready.bounds.size.height<=62)
+                    AMQueueSettingsList(ready);
+            });
+        }
+        return;
+    }
+    AMQueueSettingsList(card);
     __weak UIView *weakCard=card;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *candidate=weakCard;
         if (candidate.window && candidate.bounds.size.height>=46 && candidate.bounds.size.height<=62) {
-            AMMountSettingsCard(candidate);
+            if (!AMMountSettingsCard(candidate)) AMQueueSettingsList(candidate);
         }
     });
 }
@@ -2857,6 +3041,11 @@ static void AMInstallLiveHooks(void) {
 
 %ctor {
     if (!AMHostMatches()) return;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"AMSettingsVisibilityChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (UIScrollView *list in AMSettingsLists.allObjects) AMQueueSettingsList(list);
+        });
+    }];
     AMLifecycleInstall(^{ AMRefreshEntrypoints(); });
     %init(AM_FocusedCoupons);
     AMInstallLiveHooks();
