@@ -2505,6 +2505,7 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
 @end
 
 static char AMSettingsFallback, AMResolvedIndex;
+static void AMResolveList(UIScrollView *list);
 static BOOL AMMountSettingsCard(UIView *account);
 
 @implementation AMInlineSettingsRow
@@ -2517,7 +2518,7 @@ static BOOL AMMountSettingsCard(UIView *account);
     UIView *account=self.accountCard;
     [UIView performWithoutAnimation:^{
         [self removeFromSuperview];
-        if (account.window) AMMountSettingsCard(account);
+        if (account.window && !AMMountSettingsCard(account) && self.list) AMResolveList(self.list);
     }];
 }
 - (void)willMoveToSuperview:(UIView *)parent {
@@ -2586,7 +2587,7 @@ static UIView *AMSettingTarget(UIView *card, NSUInteger index) {
 static CGFloat AMCollapseSettings(AMInlineSettingsRow *row, UIView *card, NSIndexSet *enabled) {
     NSMutableSet<UIView *> *targets=[NSMutableSet set];
     UIView *parent=nil;
-    for (NSUInteger i=2;i<AMHideTitles().count;i++) {
+    for (NSUInteger i=2;i<AMNavigationSection;i++) {
         if (![enabled containsIndex:i]) continue;
         UIView *v=AMSettingTarget(card,i);
         if (!v) continue;
@@ -2693,7 +2694,24 @@ static BOOL AMMountSettingsCard(UIView *account) {
     row.originalHeight=scroll.contentSize.height;
     [host addSubview:row];
     [NSNotificationCenter.defaultCenter addObserver:row selector:@selector(refreshVisibility:) name:@"AMSettingsVisibilityChanged" object:nil];
-    if ([enabled containsIndex:0]) {
+    // The navigation section precedes the account card in both AJX layouts.
+    CGFloat navOffset=0;
+    if ([enabled containsIndex:AMNavigationSection]) {
+        for (UIView *v in host.subviews) {
+            CGRect f=v.frame;
+            CGFloat spacing=a.origin.y-CGRectGetMaxY(f);
+            if (v.hidden || !CGAffineTransformIsIdentity(v.transform) ||
+                fabs(f.origin.x-a.origin.x)>3 || fabs(f.size.width-a.size.width)>4 ||
+                fabs(spacing-gap)>2 || f.size.height<100 || f.size.height>300) continue;
+            BOOL knownLayout=[NSStringFromClass(v.class) hasPrefix:@"AJX"] &&
+                (fabs(f.size.height-198)<4 || fabs(f.size.height-217)<4);
+            if (!knownLayout && !AMCardContains(v,[NSSet setWithObjects:@"导航",@"全部导航设置",@"车道级导航",@"避开限行",nil],NULL)) continue;
+            navOffset=a.origin.y-f.origin.y;
+            AMChangeSettingsView(row,v,f,YES);
+            break;
+        }
+    }
+    if (!navOffset && [enabled containsIndex:0]) {
         for (UIView *v in host.subviews) {
             if (CGRectGetMaxY(v.frame)>a.origin.y+1 || v.frame.size.width<width*0.8) continue;
             UIView *link=AMSettingTarget(v,0);
@@ -2705,11 +2723,24 @@ static BOOL AMMountSettingsCard(UIView *account) {
         row.frame=a;
         delta=0;
     }
+    if (navOffset>0) {
+        if (![enabled containsIndex:1])
+            AMChangeSettingsView(row,account,CGRectOffset(a,0,-navOffset),NO);
+        row.frame=CGRectOffset(row.frame,0,-navOffset);
+        delta-=navOffset;
+    }
     [below sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
         return [@(left.frame.origin.y) compare:@(right.frame.origin.y)];
     }];
     for (UIView *v in below) {
         CGRect frame=v.frame;
+        // Keep the legacy 184pt mixed list under its individual row switches.
+        if (v==next && [enabled containsIndex:AMPlacesSection] &&
+            (fabs(frame.size.height-172)<=3 || AMCardContains(v,[NSSet setWithObject:@"地点与足迹"],NULL))) {
+            AMChangeSettingsView(row,v,frame,YES);
+            delta-=frame.size.height+gap;
+            continue;
+        }
         CGFloat removed=AMCollapseSettings(row,v,enabled);
         if (v.hidden) { delta-=frame.size.height+gap; continue; }
         frame.origin.y+=delta;
@@ -2776,7 +2807,7 @@ static void AMResolveList(UIScrollView *list) {
         if (!label.length) continue;
         NSUInteger idx=[AMHideTitles() indexOfObject:label];
         if ([label isEqualToString:@"帐号与安全"]) idx=1;
-        if (idx==NSNotFound) continue;
+        if (idx>=AMNavigationSection) continue;
         for (UIView *p=v;p && p!=list;p=p.superview) {
             CGSize size=p.bounds.size;
             if (size.height>66) break;

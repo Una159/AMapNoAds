@@ -96,13 +96,16 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
     return later && upgrade;
 }
 
+enum { AMNavigationSection = 12, AMPlacesSection = 13 };
 static NSArray<NSString *> *AMHideTitles(void) {
     return @[@"全部导航设置",@"账号与安全",@"足迹设置",@"常去地点管理",@"手机车机互联",@"停车支付助手",
-             @"通用",@"简体中文/Language",@"消息通知",@"存储空间",@"帮助与反馈",@"关于高德地图"];
+             @"通用",@"简体中文/Language",@"消息通知",@"存储空间",@"帮助与反馈",@"关于高德地图",
+             @"导航（整个模块）",@"地点与足迹（整个模块）"];
 }
 static NSString *AMHideKey(NSUInteger index) {
     return @[@"hideNavigationLink",@"hideAccountRow",@"hideFootprints",@"hidePlaces",@"hideCarLink",@"hideParking",
-             @"hideGeneral",@"hideLanguage",@"hideNotifications",@"hideStorage",@"hideHelp",@"hideAbout"][index];
+             @"hideGeneral",@"hideLanguage",@"hideNotifications",@"hideStorage",@"hideHelp",@"hideAbout",
+             @"hideNavigationSection",@"hidePlacesSection"][index];
 }
 
 @interface AMFocusedPanel : UITableViewController
