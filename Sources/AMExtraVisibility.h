@@ -58,6 +58,22 @@ static void AMLiveBar(UIView *bar) {
         }
         if (v.subviews.count<=24) [nodes addObjectsFromArray:v.subviews];
     }
+    // A split native/system row can have fewer than five items in either layer.
+    NSMutableIndexSet *slots=[NSMutableIndexSet indexSet];
+    NSArray<UIView *> *both=[tabs arrayByAddingObjectsFromArray:system];
+    for (UIView *item in both) {
+        CGFloat x=CGRectGetMidX(AMRect(item,win))/MAX(w,1);
+        if (x>0 && x<1 && fabs(x*5-floor(x*5)-.5)<.32)
+            [slots addIndex:(NSUInteger)(x*5)];
+    }
+    if (slots.count==5) {
+        for (UIView *item in both) {
+            CGFloat x=CGRectGetMidX(AMRect(item,win))/MAX(w,1);
+            if (x>=.2 && x<.8 && fabs(x*5-floor(x*5)-.5)<.32)
+                AMNativeSet(item,[AMExtraEnabled containsIndex:300+(NSUInteger)(x*5)]);
+        }
+        return;
+    }
     for (NSArray<UIView *> *group in @[tabs,system]) {
         if (group.count!=5) continue;
         NSArray<UIView *> *sorted=[group sortedArrayUsingComparator:^NSComparisonResult(UIView *a,UIView *b){
@@ -171,6 +187,40 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
                          NSMapTable<UIView *,NSArray *> *state) {
     CGFloat w=win.bounds.size.width, h=win.bounds.size.height;
     NSMutableSet<UIView *> *hide=[NSMutableSet set];
+    // Match individual tab branches even with custom wrappers or four tabs.
+    if ([AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) {
+        NSArray<NSString *> *names=@[@"首页",@"探索",@"长按说话",@"打车",@"我的"];
+        for (NSUInteger k=1;k<=3;k++) {
+            if (![AMExtraEnabled containsIndex:300+k]) continue;
+            for (UIView *leaf in labels[names[k]]) {
+                CGRect r=AMRect(leaf,win);
+                if (leaf.window!=win || CGRectGetMidY(r)<h-128 || CGRectGetMidY(r)>h ||
+                    fabs(CGRectGetMidX(r)/MAX(w,1)-(k+.5)/5)>.16) continue;
+                UIView *branch=nil;
+                for (UIView *p=leaf;p && p!=win;p=p.superview) {
+                    CGSize z=p.bounds.size;
+                    if (z.height>145 || [p isKindOfClass:UIScrollView.class]) break;
+                    if (z.width>=w*.075 && z.width<=w*.32 && z.height>=30 && z.height<=105)
+                        branch=p;
+                    NSString *cls=NSStringFromClass(p.class);
+                    if (AMExtraItem(p) || [cls hasSuffix:@"TabBarButton"]) {
+                        if (z.width<=w*.34 && z.height<=110) AMNativeSet(p,YES);
+                        break;
+                    }
+                    if (!branch || z.width<w*.65 || z.height<34) continue;
+                    BOOL paired=NO;
+                    for (NSString *name in @[@"首页",@"我的"]) {
+                        for (UIView *anchor in labels[name]) {
+                            if ([anchor isDescendantOfView:p] && ![anchor isDescendantOfView:branch] &&
+                                fabs(CGRectGetMidY(AMRect(anchor,win))-CGRectGetMidY(r))<32) paired=YES;
+                        }
+                    }
+                    if (paired || [cls containsString:@"TabBar"]) AMNativeSet(branch,YES);
+                    break;
+                }
+            }
+        }
+    }
     BOOL ride=labels[@"你要去哪儿"] || labels[@"高德打车"] || (labels[@"顺风车"] && labels[@"企业用车"]) ||
               (labels[@"帮人叫车"] && labels[@"接送机"]);
     BOOL mine=(labels[@"待评价"] && (labels[@"钱包卡券"] || labels[@"借钱"])) ||
@@ -327,7 +377,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     for (UIView *v in state.keyEnumerator) {
         NSArray *s=[state objectForKey:v];
         if ([s[0] boolValue]) {
-            if (![hide containsObject:v]) v.hidden=NO;
+            if (![hide containsObject:v] && ![AMNativeHidden containsObject:v]) v.hidden=NO;
         } else if (CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
     }
     [state removeAllObjects];
@@ -405,16 +455,22 @@ static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUIntege
         if ([v isKindOfClass:UIScrollView.class] && ((UIScrollView *)v).decelerating && v.window==win) {
             busy=YES; i--; break;
         }
+        if ([NSStringFromClass(v.class) isEqualToString:@"WINTabBar"]) AMLiveBar(v);
         [nodes addObjectsFromArray:v.subviews];
         CGSize size=v.bounds.size;
         if ((size.width>=29 && size.width<=54 && size.height>=29 && size.height<=152) ||
             (size.width>win.bounds.size.width*.73 && size.height>=45 && size.height<=107 && (v.subviews.count>=5 || size.height>=97)))
             [candidates addObject:v];
-        if (!AMExtraAJX(v) && ![v isKindOfClass:UILabel.class]) continue;
-        if (v.bounds.size.height>100 || (v.subviews.count && ![v isKindOfClass:UILabel.class] &&
+        BOOL tabControl=([v isKindOfClass:UIControl.class] || AMExtraItem(v)) && v.bounds.size.height<=100 && CGRectGetMidY(AMRect(v,win))>win.bounds.size.height-130;
+        if (!AMExtraAJX(v) && ![v isKindOfClass:UILabel.class] && !tabControl) continue;
+        if (v.bounds.size.height>100 || (!tabControl && v.subviews.count && ![v isKindOfClass:UILabel.class] &&
             ![NSStringFromClass(v.class) containsString:@"Label"])) continue;
         NSString *t=AMRowString(v);
+        if (!t.length && [v isKindOfClass:UIButton.class]) t=((UIButton *)v).currentTitle;
         if (!t.length || t.length>50) continue;
+        if (t.length<=18 && [AMExtraEnabled containsIndex:302] &&
+            ([t containsString:@"长按说话"] || [t isEqualToString:@"AI"] || [t isEqualToString:@"Ai"]))
+            t=@"长按说话";
         if ([t containsString:@"你要去哪"]) t=@"你要去哪儿";
         if ([t containsString:@"编辑资料"]) t=@"编辑资料";
         if ([t isEqualToString:@"AI长按说话"] || [t isEqualToString:@"按住说话"] || [t isEqualToString:@"长按对话"] || [t isEqualToString:@"AI\n长按说话"]) t=@"长按说话";
@@ -478,6 +534,14 @@ static void AMExtraRefresh(void) {
         else AMLiveOrb(host);
     }
     for (UIWindow *win in AMExtraWindows.allObjects) AMExtraQueue(win);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *win in ((UIWindowScene *)scene).windows)
+                if (win.isKeyWindow && ![AMExtraWindows containsObject:win]) AMExtraQueue(win);
+        }
+    });
 }
 static void AMExtraAttached(UIView *card) {
     UIWindow *win=card.window;
