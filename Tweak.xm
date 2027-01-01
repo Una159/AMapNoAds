@@ -2493,6 +2493,7 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
 
 // Settings home only. A single account card precedes either footprint layout.
 @interface AMInlineSettingsRow : UIButton
+@property(nonatomic,weak) UILabel *caption;
 @property(nonatomic,weak) UIView *accountCard;
 @property(nonatomic,weak) UIScrollView *list;
 @property(nonatomic,strong) NSMapTable<UIView *,NSArray *> *changes;
@@ -2503,6 +2504,10 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
 static BOOL AMMountSettingsCard(UIView *account);
 
 @implementation AMInlineSettingsRow
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.caption.highlighted=highlighted;
+}
 - (void)openPanel { if (self.window) AMPresentSettings(self.window); }
 - (void)refreshVisibility:(NSNotification *)note {
     UIView *account=self.accountCard;
@@ -2659,12 +2664,17 @@ static BOOL AMMountSettingsCard(UIView *account) {
     UIColor *fill=account.backgroundColor;
     row.backgroundColor=(fill && CGColorGetAlpha(fill.CGColor)>0.01) ? fill : UIColor.secondarySystemGroupedBackgroundColor;
     row.layer.cornerRadius=account.layer.cornerRadius ?: 8;
-    row.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
-    row.titleLabel.font=sample.font ?: [UIFont systemFontOfSize:16];
-    [row setTitle:@"AMapNoAds" forState:UIControlStateNormal];
-    [row setTitleColor:sample.textColor ?: UIColor.labelColor forState:UIControlStateNormal];
-    [row setTitleColor:UIColor.secondaryLabelColor forState:UIControlStateHighlighted];
-    row.titleEdgeInsets=UIEdgeInsetsMake(0,12,0,0);
+    UILabel *caption=[[UILabel alloc] initWithFrame:CGRectMake(12,0,MAX(0.0,a.size.width-44),a.size.height)];
+    caption.autoresizingMask=UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    caption.font=sample.font ?: [UIFont systemFontOfSize:16];
+    caption.textColor=sample.textColor ?: UIColor.labelColor;
+    caption.highlightedTextColor=UIColor.secondaryLabelColor;
+    caption.text=@"AMapNoAds";
+    caption.userInteractionEnabled=NO;
+    caption.isAccessibilityElement=NO;
+    row.accessibilityLabel=caption.text;
+    row.caption=caption;
+    [row addSubview:caption];
     UIImageView *arrow=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
     arrow.frame=CGRectMake(a.size.width-24,(a.size.height-14)/2,12,14);
     arrow.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;
