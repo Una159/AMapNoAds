@@ -2,191 +2,74 @@
 
 [![Build](https://github.com/Una159/AMapNoAds/actions/workflows/build.yml/badge.svg)](https://github.com/Una159/AMapNoAds/actions/workflows/build.yml)
 [![iOS](https://img.shields.io/badge/iOS-15%2B-black?logo=apple)](https://developer.apple.com/ios/)
-[![Theos](https://img.shields.io/badge/build-Theos-2f6fdd)](https://theos.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-人民的高德（AMapNoAds）是面向 **高德地图 iOS** 的界面精简与个性化设置项目，主要适配高德地图 17.06.0。支持按需隐藏不常用的界面入口与推广模块，保留地图、导航及原有核心功能。
+面向高德地图 iOS 的界面精简与个性化插件（原 AMapNoAds）。减少不需要的广告、活动和功能入口，让地图与日常出行界面更干净。根据个人需求独立开启或关闭各项设置，保留原有导航及业务操作。
 
-项目以简洁、流畅、可恢复为目标，各项自定义设置独立管理，可根据个人使用习惯开启或关闭。
+## 功能
 
-> 当前开发版本：**1.0.1**  
-> 新版使用说明和首次确认流程已更新，仍需完成构建及真机验收。
+### 广告与推广
 
----
+- 全局去广告。
+- 独立管理优惠券推广弹窗及非强制版本更新提示。
+- 精简地图、打车页及列表中的已适配推广模块。
+- 对支持的列表模块减少隐藏后的空白占位。
 
-## Features
+### 页面与功能入口
 
-### Native UI cleanup
+以下为当前源码中已提供的独立设置项；具体版本的隐藏效果仍以实际设备测试为准。
 
-- 高德原生底栏适配与标签项精简。
-- AI 入口、地图悬浮组件及已确认业务模块的可逆隐藏/移出。
-- 基于 AJX 结构身份、源码/CSS 指纹、视图层级和几何信息进行模块识别。
-- 对列表型模块支持布局级折叠，减少“隐藏后仍占位”的空白区域。
-- 未验证的大范围容器、地图、导航、滚动骨架默认拒绝自动修改。
-
-### Runtime diagnostics
-
-- 页面级扫描耗时、规则数量、运行时去重和预算统计。
-- AJX 模块结构、匿名来源指纹、规则命中及歧义状态。
-- 隐藏重开、实例变化、潜在占位、布局折叠等运行时指标。
-- 后台/前台生命周期与过期扫描任务保护。
-- 点选诊断支持候选评分、置信度和风险等级。
-
-### Safe customization
-
-- 插件设置提供独立功能开关；首次使用前阅读使用说明并完成文字确认。
-- 分页面、分功能组管理自定义规则。
-- 自定义规则默认采用 fail-safe 策略；异常规则不会无条件持续修改页面。
-- 支持逐项恢复、规则暂停及整体回退。
-- 不主动修改高德账号数据、地图数据、订单状态或业务数据源。
-
----
-
-## Compatibility
-
-| Component | Current target |
+| 分类 | 可独立管理的入口 |
 | --- | --- |
-| Host app | AMap / 高德地图 17.06.0 |
-| iOS | 15.0+ |
-| Architectures | arm64, arm64e |
-| Package scheme | rootless |
-| Build system | Theos + Logos |
-| Injection target | `com.autonavi.amap` |
+| 地图与底栏 | 扫街榜、探索、长按说话（AI）、打车 |
+| 打车快捷入口 | 回家、上班、顺风车、企业用车、秒送、出境用车、福利中心、包时用车、助老打车、右侧头像 / 券 / 企、地图左下提示条 |
+| 打车活动 | 活动专区、出行优惠套餐、会员卡片、会员专属里程活动、限时秒杀、里程抽奖、出行无忧横幅、打车轮播推广 |
+| 我的页面 | 足迹、个性化卡片、语音包、车标、订单、收藏、待评价、钱包卡券、借钱、全景地图推广、达人任务、活动推荐栏、消息、添加好友、高德超划算 |
+| 设置首页 | 全部导航设置、账号与安全、足迹设置、常去地点管理、手机车机互联、停车支付助手、通用、语言、消息通知、存储空间、帮助与反馈、关于高德地图 |
+| 设置模块 | 导航、地点与足迹整组入口 |
 
-高德属于高频更新的宿主应用。任何宿主版本变化都可能导致类名、方法签名、AJX 模板或布局行为改变，因此**不保证跨版本兼容**。
+入口隐藏仅用于界面精简，不删除账户、订单或地图数据；关闭对应开关可恢复。实际使用中应保留需要的服务入口。
 
----
+### 设置与控件采集
 
-## Engineering principles
+- 插件设置嵌入高德设置首页，界面延续原生风格。
+- 清理、隐藏设置项、地图与底栏、打车、我的页面和调试功能分组管理。
+- 新版首次打开插件前展示使用说明，输入「中国人会飞」后验证并继续；成功后不重复提示。
+- 独立的可选控件采集器，支持点选、查看上级视图、临时预览与取消，批量导出 ZIP；无需逐张保存和发送控件截图。
+- 保留 FLEX 调试器开关与诊断信息，便于自用测试。
 
-AMapNoAds 当前遵循以下约束：
+### 稳定性与恢复
 
-1. **Observe before mutate** — 先诊断，再修改；未知结构默认保持不动。
-2. **Reversible by default** — 优先可逆隐藏和布局折叠，避免直接破坏宿主数据源。
-3. **Bounded runtime work** — 扫描、规则匹配、诊断历史均设置明确预算。
-4. **Fail safe** — 规则歧义、宿主版本不符、生命周期异常时停止修改而不是“猜测执行”。
-5. **Host lifecycle aware** — 后台、失活和退出阶段不继续执行 UI 扫描。
-6. **Device evidence first** — Stable 必须由真机日志和回归测试支持。
+- 新版针对嵌套页面布局、复用列表和瀑布流的重复出现问题进行调整。
+- 减少不必要的重复刷新和扫描，改善界面切换及滚动表现。
+- 自定义显示状态可恢复，未确认的页面结构保持原状。
+- 真机验收覆盖冷启动、页面切换、列表连续滚动、开关恢复、前后台切换及原导航操作。
 
-详细设计见 [Architecture](docs/ARCHITECTURE.md)。
+## 兼容性与版本
 
----
+| 项目 | 说明 |
+| --- | --- |
+| 当前开发版本 | 1.0.1 |
+| 高德地图 | 17.06.0 已有稳定版验证；17.07.1（17.7.1）新增适配，待完整真机回归 |
+| iOS | 15.0 及以上 |
+| 架构 | arm64 / arm64e |
+| 构建 | Theos / Logos，rootless |
 
-## Project structure
+当前开发版包括独立隐藏开关、控件采集器、首次文字确认和名称更新。编译通过不代表所有宿主界面均已验证；不同高德版本的实际显示效果可能不同。
 
-```text
-AMapNoAds/
-├── Tweak.xm                    # Logos hooks / runtime matching / UI mutation
-├── AMapNoAds.plist             # injection filter
-├── Makefile                    # Theos build configuration
-├── control                     # Debian package metadata
-├── .github/
-│   └── workflows/build.yml     # CI build + release quality gates
-├── scripts/
-│   └── release_guard.py        # fail-fast release invariants
-├── tests/
-│   └── test_release_guard.py   # automated guard tests
-└── docs/
-    ├── ARCHITECTURE.md         # architecture and runtime flow
-    ├── DEVELOPMENT.md          # local development guide
-    ├── RELEASE.md              # release contract / device checklist
-    ├── host-ui-evidence.md     # host binary/UI evidence
-    ├── feed-collapse.md        # feed layout notes
-    └── native-cleanup.md       # native cleanup strategy
-```
+[Releases](https://github.com/Una159/AMapNoAds/releases) · [Actions](https://github.com/Una159/AMapNoAds/actions) · [更新日志](CHANGELOG.md)
 
----
+## 项目说明
 
-## Build
+- [架构设计](docs/ARCHITECTURE.md)
+- [开发文档](docs/DEVELOPMENT.md)
+- [发布与真机验收规范](docs/RELEASE.md)
+- [贡献指南](CONTRIBUTING.md)
+- [安全说明](SECURITY.md)
 
-### Requirements
+常规诊断以界面结构和性能统计为主。手动控件采集可能包含局部截图和界面文字，请避开敏感页面，导出或分享前检查内容。
 
-- macOS
-- Xcode / iPhoneOS SDK
-- Theos
-- `ldid`
-- GNU Make
-
-### Package
-
-```bash
-make clean
-make package FINALPACKAGE=1
-```
-
-The default package scheme is **rootless**, targeting `arm64` and `arm64e`.
-
-GitHub Actions also exports a standalone `AMapNoAds.dylib` together with the `.deb` package.
-
-See [Development Guide](docs/DEVELOPMENT.md) for the complete workflow.
-
----
-
-## Validation
-
-Before considering a release stable, at minimum verify:
-
-- cold launch / warm launch;
-- Home / Explore / Ride / Mine tab switching;
-- map pan, zoom and search return path;
-- AJX recycled list scrolling;
-- background → foreground transitions;
-- enable / disable / restore each customization;
-- plugin entry gesture and settings navigation;
-- diagnostic export;
-- restart with custom rules disabled;
-- no reproducible freeze, watchdog termination, blank region or touch interception.
-
-The authoritative release rules are documented in [docs/RELEASE.md](docs/RELEASE.md).
-
----
-
-## Diagnostics and privacy
-
-Diagnostics are intentionally structural. The plugin may record information such as:
-
-- class names;
-- view geometry;
-- anonymous AJX source fingerprints;
-- rule state;
-- scan timing;
-- layout and lifecycle counters.
-
-常规诊断以结构信息为主。可选的手动采集器会导出局部截图及界面文字；请避免采集敏感页面，并在分享前检查内容。诊断不应记录凭据、订单及其他敏感业务数据。
-
----
-
-## Development status
-
-Current line: **1.0.1 · device validation**
-
-Recent engineering focus:
-
-- compiled per-class rule indexing, runtime deduplication and per-page evaluation budgets;
-- confidence-based module selection;
-- CollectionView gap reduction;
-- modular lifecycle-aware scan cancellation and generation invalidation;
-- watchdog hardening based on device crash evidence.
-
-Full history: [CHANGELOG.md](CHANGELOG.md).
-
----
-
-## Contributing
-
-Contributions should preserve the project's safety invariants and include enough evidence to explain why a new hook or host assumption is valid.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
-
----
-
-## Disclaimer
-
-本项目为独立的界面定制项目，与高德地图官方无关。免费提供，仅供个人学习与研究，禁止倒卖或用于商业用途；请遵守插件内使用说明。
-
-Do not test UI modification behavior while driving or in any situation where navigation reliability is safety-critical.
-
----
+本项目免费提供，仅供个人学习与研究，禁止倒卖或用于商业用途。与高德地图官方无关。不应在驾驶、导航等安全关键场景中测试界面改动。
 
 ## License
 
