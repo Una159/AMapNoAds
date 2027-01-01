@@ -2491,13 +2491,182 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
     return YES;
 }
 
-static void AMInstallSettingsButton(UIViewController *controller) {
-    NSMutableArray *items = [controller.navigationItem.rightBarButtonItems mutableCopy] ?: [NSMutableArray array];
-    for (UIBarButtonItem *item in items) {
-        if (item.target == controller && item.action == @selector(am_openSettings)) return;
+// Settings home only. A single account card precedes either footprint layout.
+@interface AMInlineSettingsRow : UIButton
+@property(nonatomic,weak) UIView *accountCard;
+@property(nonatomic,weak) UIScrollView *list;
+@property(nonatomic,strong) NSHashTable<UIView *> *movedCards;
+@property(nonatomic) CGFloat displacement;
+@property(nonatomic) CGFloat appliedBottom;
+@property(nonatomic) CGFloat expandedHeight;
+@end
+
+@implementation AMInlineSettingsRow
+- (void)openPanel { if (self.window) AMPresentSettings(self.window); }
+- (void)willMoveToSuperview:(UIView *)parent {
+    if (!parent && self.superview) {
+        CGAffineTransform shift = CGAffineTransformMakeTranslation(0,self.displacement);
+        for (UIView *card in self.movedCards) {
+            if (CGAffineTransformEqualToTransform(card.transform,shift)) card.transform = CGAffineTransformIdentity;
+        }
+        UIScrollView *scroll = self.list;
+        UIEdgeInsets inset = scroll.contentInset;
+        if (scroll && fabs(inset.bottom-self.appliedBottom)<0.1) {
+            inset.bottom -= self.displacement;
+            scroll.contentInset = inset;
+        }
+        UIView *host = self.superview;
+        if (self.expandedHeight>0 && fabs(host.frame.size.height-self.expandedHeight)<0.1) {
+            CGRect f=host.frame;
+            f.size.height-=self.displacement;
+            host.frame=f;
+        }
     }
-    [items addObject:[[UIBarButtonItem alloc] initWithTitle:@"插件" style:UIBarButtonItemStylePlain target:controller action:@selector(am_openSettings)]];
-    controller.navigationItem.rightBarButtonItems = items;
+    [super willMoveToSuperview:parent];
+}
+@end
+
+static BOOL AMCardContains(UIView *root, NSSet *terms, UILabel *__autoreleasing *sample) {
+    NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:root];
+    for (NSUInteger i=0; i<queue.count && i<96; ++i) {
+        UIView *v=queue[i];
+        if (v.hidden || v.alpha<0.01) continue;
+        if (AMMatchesText(v,terms)) {
+            if (sample && [v isKindOfClass:UILabel.class]) *sample=(UILabel *)v;
+            return YES;
+        }
+        [queue addObjectsFromArray:v.subviews];
+    }
+    return NO;
+}
+
+static BOOL AMMountSettingsCard(UIView *account) {
+    UIView *host=account.superview;
+    if (!host || [account isKindOfClass:AMInlineSettingsRow.class] || !account.window || account.hidden || account.alpha<0.01 ||
+        !CGAffineTransformIsIdentity(account.transform)) return NO;
+    UIScrollView *scroll=nil;
+    for (UIView *p=host;p;p=p.superview) {
+        if (p.hidden || p.alpha<0.01 || [p isKindOfClass:UITableView.class] ||
+            [p isKindOfClass:UICollectionView.class]) return NO;
+        if ([p isKindOfClass:UIScrollView.class]) { scroll=(UIScrollView *)p; break; }
+    }
+    if (!scroll || (host!=scroll && host.superview!=scroll) ||
+        [host isKindOfClass:UIStackView.class] || !CGAffineTransformIsIdentity(host.transform)) return NO;
+    CGRect a=account.frame;
+    CGFloat width=scroll.bounds.size.width;
+    if (a.size.height<46 || a.size.height>62 || fabs(a.size.width-width+16)>6) return NO;
+    for (UIView *v in host.subviews) {
+        if ([v isKindOfClass:AMInlineSettingsRow.class]) {
+            AMInlineSettingsRow *row=(AMInlineSettingsRow *)v;
+            if (row.accountCard==account) return YES;
+            if (row.accountCard.superview==host) return NO;
+            [row removeFromSuperview];
+        }
+    }
+    UILabel *sample=nil;
+    if (!AMCardContains(account,[NSSet setWithObjects:@"账号与安全",@"帐号与安全",nil],&sample)) return NO;
+    NSMutableArray<UIView *> *below=[NSMutableArray array];
+    UIView *next=nil;
+    BOOL settings=NO;
+    for (UIView *v in host.subviews) {
+        if (v==account || v.hidden || v.frame.size.width<width*0.65 || CGRectGetMaxY(v.frame)<=a.origin.y+1) continue;
+        if (CGRectGetMinY(v.frame)<CGRectGetMaxY(a)-1 || !CGAffineTransformIsIdentity(v.transform)) return NO;
+        if (!next || v.frame.origin.y<next.frame.origin.y) next=v;
+        [below addObject:v];
+        if (AMCardContains(v,[NSSet setWithObjects:@"存储空间",@"关于高德地图",@"手机车机互联",nil],NULL)) settings=YES;
+    }
+    if (!settings || !next || !AMCardContains(next,[NSSet setWithObjects:@"足迹设置",@"地点与足迹",nil],NULL)) return NO;
+    CGFloat gap=CGRectGetMinY(next.frame)-CGRectGetMaxY(a);
+    if (gap<3 || gap>16) return NO;
+    CGFloat delta=a.size.height+gap;
+    AMInlineSettingsRow *row=[[AMInlineSettingsRow alloc] initWithFrame:CGRectOffset(a,0,delta)];
+    row.accountCard=account;
+    row.list=scroll;
+    row.displacement=delta;
+    row.movedCards=[NSHashTable weakObjectsHashTable];
+    row.autoresizingMask=UIViewAutoresizingFlexibleWidth;
+    UIColor *fill=account.backgroundColor;
+    row.backgroundColor=(fill && CGColorGetAlpha(fill.CGColor)>0.01) ? fill : UIColor.secondarySystemGroupedBackgroundColor;
+    row.layer.cornerRadius=account.layer.cornerRadius ?: 8;
+    row.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
+    row.titleLabel.font=sample.font ?: [UIFont systemFontOfSize:16];
+    [row setTitle:@"AMapNoAds" forState:UIControlStateNormal];
+    [row setTitleColor:sample.textColor ?: UIColor.labelColor forState:UIControlStateNormal];
+    [row setTitleColor:UIColor.secondaryLabelColor forState:UIControlStateHighlighted];
+    row.titleEdgeInsets=UIEdgeInsetsMake(0,12,0,0);
+    UIImageView *arrow=[[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
+    arrow.frame=CGRectMake(a.size.width-24,(a.size.height-14)/2,12,14);
+    arrow.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;
+    arrow.contentMode=UIViewContentModeScaleAspectFit;
+    arrow.tintColor=UIColor.tertiaryLabelColor;
+    [row addSubview:arrow];
+    [row addTarget:row action:@selector(openPanel) forControlEvents:UIControlEventTouchUpInside];
+    [host addSubview:row];
+    for (UIView *v in below) {
+        [row.movedCards addObject:v];
+        v.transform=CGAffineTransformMakeTranslation(0,delta);
+    }
+    if (host!=scroll) {
+        CGRect frame=host.frame;
+        frame.size.height+=delta;
+        row.expandedHeight=frame.size.height;
+        host.frame=frame;
+    }
+    UIEdgeInsets inset=scroll.contentInset;
+    inset.bottom+=delta;
+    row.appliedBottom=inset.bottom;
+    scroll.contentInset=inset;
+    return YES;
+}
+
+static void AMFindSettingsCard(UIView *root) {
+    if (!root.window) return;
+    NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:root];
+    for (NSUInteger i=0;i<queue.count && i<900;i++) {
+        UIView *v=queue[i];
+        if (v.hidden || v.alpha<0.01) continue;
+        if (v.bounds.size.height>=46 && v.bounds.size.height<=62 && AMMountSettingsCard(v)) return;
+        [queue addObjectsFromArray:v.subviews];
+    }
+}
+
+%group AM_InlineAJX
+%hook AJXContainerView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *card=(UIView *)self;
+    if (!card.window || card.bounds.size.width<300 ||
+        card.bounds.size.height<46 || card.bounds.size.height>62) return;
+    __weak UIView *weakCard=card;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *candidate=weakCard;
+        if (candidate.window && candidate.bounds.size.height>=46 && candidate.bounds.size.height<=62) {
+            AMMountSettingsCard(candidate);
+        }
+    });
+}
+- (void)willMoveToSuperview:(UIView *)parent {
+    UIView *card=(UIView *)self;
+    if (!parent && card.bounds.size.width>=300 && card.bounds.size.height>=46 && card.bounds.size.height<=62) {
+        for (UIView *v in card.superview.subviews) {
+            if ([v isKindOfClass:AMInlineSettingsRow.class] && ((AMInlineSettingsRow *)v).accountCard==card)
+                [v removeFromSuperview];
+        }
+    }
+    %orig;
+}
+%end
+%end
+
+static void AMInstallSettingsButton(UIViewController *controller) {
+    AMFindSettingsCard(controller.viewIfLoaded);
+    __weak UIViewController *weakController=controller;
+    for (NSNumber *delay in @[@0,@0.18,@0.65]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            UIViewController *owner=weakController;
+            if (owner.viewIfLoaded.window && !owner.isBeingDismissed) AMFindSettingsCard(owner.viewIfLoaded);
+        });
+    }
 }
 static void AMOpenSettings(UIViewController *controller) {
     if (controller.presentedViewController || controller.isBeingDismissed) return;
@@ -2560,6 +2729,14 @@ static void AMInstallLiveHooks(void) {
         AMMethodMatches(widget,@selector(shouldShowItemForModel:),'B',1)) {
         AMWidgetReady=YES;
         %init(AM_FocusedAds);
+    }
+    static BOOL inlineReady=NO;
+    Class container=NSClassFromString(@"AJXContainerView");
+    if (!inlineReady && [container isSubclassOfClass:UIView.class] &&
+        AMMethodMatches(container,@selector(didMoveToWindow),'v',0) &&
+        AMMethodMatches(container,@selector(willMoveToSuperview:),'v',1)) {
+        inlineReady=YES;
+        %init(AM_InlineAJX);
     }
     Class ta=NSClassFromString(@"TASettingViewController");
     Class ltm=NSClassFromString(@"LTMSettingViewController");
