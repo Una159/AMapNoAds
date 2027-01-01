@@ -1,6 +1,6 @@
 Package: com.dylix.amapnoads
-Name: AMapNoAds
-Version: 1.0.0
+Name: 人民的高德
+Version: 1.0.1
 Architecture: iphoneos-arm64
 Maintainer: Dylix
 Section: Tweaks

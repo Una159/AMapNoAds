@@ -125,54 +125,50 @@ static NSString *AMExtraKey(NSInteger tag) {
 static void AMExtraRefresh(void);
 
 @interface AMFocusedPanel : UITableViewController
-@property(nonatomic,assign) BOOL am_noticeShown;
+@property(nonatomic,weak) UIAlertAction *am_phraseConfirm;
 @end
 @implementation AMFocusedPanel
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title=@"AMapNoAds";
+    self.title=@"人民的高德";
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(am_closePanel)];
+}
+- (void)am_phraseChanged:(UITextField *)field {
+    self.am_phraseConfirm.enabled=[field.text isEqualToString:AMUsagePhrase];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (self.am_noticeShown || AMGet(@"noticeAcknowledged",NO) || self.presentedViewController || !self.view.window) return;
-    self.tableView.userInteractionEnabled=NO;
-    self.navigationItem.rightBarButtonItem.enabled=NO;
-
-    NSString *notice=@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。";
-    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"免费插件使用须知"
-        message:[notice stringByAppendingString:@"\n\n请阅读，10 秒后可确认"] preferredStyle:UIAlertControllerStyleAlert];
+    if (AMUsageAccepted() || self.presentedViewController || !self.view.window) return;
+    NSString *message=[NSString stringWithFormat:@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。\n\n请输入「%@」后继续使用。",AMUsagePhrase];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"人民的高德" message:message preferredStyle:UIAlertControllerStyleAlert];
     alert.modalInPresentation=YES;
     __weak AMFocusedPanel *weakSelf=self;
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder=@"请输入上方文字";
+        field.clearButtonMode=UITextFieldViewModeWhileEditing;
+        [field addTarget:weakSelf action:@selector(am_phraseChanged:) forControlEvents:UIControlEventEditingChanged];
+    }];
+    UITextField *input=alert.textFields.firstObject;
     UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"我知道了" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         AMFocusedPanel *panel=weakSelf;
-        AMSet(@"noticeAcknowledged",YES);
-        panel.am_noticeShown=YES;
+        if (![input.text isEqualToString:AMUsagePhrase]) { [panel am_closePanel]; return; }
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:AMUsageKey];
         panel.tableView.userInteractionEnabled=YES;
-        panel.navigationItem.rightBarButtonItem.enabled=YES;
+        [panel.tableView reloadData];
+        AMExtraRefresh();
+        [NSNotificationCenter.defaultCenter postNotificationName:@"AMSettingsVisibilityChanged" object:nil];
     }];
+    self.am_phraseConfirm=confirm;
     confirm.enabled=NO;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+        [weakSelf am_closePanel];
+    }]];
     [alert addAction:confirm];
-
-    __weak UIAlertController *weakAlert=alert;
-    [self presentViewController:alert animated:YES completion:^{
-        for (NSInteger tick=1; tick<=10; tick++) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)tick*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-                UIAlertController *current=weakAlert;
-                if (!current.presentingViewController || current.isBeingDismissed) return;
-                if (tick==10) {
-                    current.message=[notice stringByAppendingString:@"\n\n请点击「我知道了」继续使用。"];
-                    confirm.enabled=YES;
-                } else {
-                    current.message=[NSString stringWithFormat:@"%@\n\n请阅读，%ld 秒后可确认",notice,(long)(10-tick)];
-                }
-            });
-        }
-    }];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)am_closePanel { [self dismissViewControllerAnimated:YES completion:nil]; }
-- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 3+AMExtraGroups().count; }
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; self.tableView.userInteractionEnabled=AMUsageAccepted(); [self.tableView reloadData]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return AMUsageAccepted() ? 3+AMExtraGroups().count : 0; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3].count-1; return section==0 ? 3 : section==1 ? (NSInteger)AMHideTitles().count : 2; }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3][0]; return section==0 ? @"清理" : section==1 ? @"隐藏设置项" : @"调试"; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {

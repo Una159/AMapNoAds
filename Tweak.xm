@@ -79,7 +79,13 @@ static NSString *AMLegacyKey(NSString *k) {
     return [NSString stringWithFormat:@"amapnoads.%@", k];
 }
 
+static NSString *const AMUsageKey=@"AMapNoAds.usagePhraseAccepted.v1";
+static NSString *const AMUsagePhrase=@"中国人会飞";
+static BOOL AMUsageAccepted(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:AMUsageKey];
+}
 static BOOL AMGet(NSString *k, BOOL def) {
+    if (!AMUsageAccepted()) return NO;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id value = [defaults objectForKey:AMKey(k)];
     if (value) return [value boolValue];
@@ -1681,7 +1687,7 @@ static void AMScanWindow(UIWindow *window) {
     BOOL complete = cursor == pending.count;
     double matchEnd = AMDiagClock();
     NSMutableSet<UIView *> *desired = [NSMutableSet set];
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 1.0.0\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
+    NSMutableString *report = [NSMutableString stringWithFormat:@"人民的高德 1.0.1\n高德 %@\n扫描 %lu 个视图%s\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?", (unsigned long)cursor, complete ? "" : " (有上限)"];
     for (NSString *key in keys) {
         BOOL enabled = AMFeatureEnabled(key);
         [report appendFormat:@"%@: %lu 个匹配 (%@)\n", key, (unsigned long)hits[key].count, enabled ? @"开" : @"关"];
@@ -1939,7 +1945,7 @@ static AMReleaseGateResult *AMCurrentReleaseGate(void) {
     );
 }
 static NSString *AMDiagnosticReport(void) {
-    return [NSString stringWithFormat:@"AMapNoAds 1.0.0\n%@\n%@\n\n%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
+    return [NSString stringWithFormat:@"人民的高德 1.0.1\n%@\n%@\n\n%@\n\n自动诊断（仅观察，不触发额外扫描）\n%@\n\n上一进程最后完成的快照（非崩溃堆栈）\n%@",
         AMPreflightCompactSummary(AMCurrentPreflight()),
         AMReleaseGateCompactSummary(AMCurrentReleaseGate()),
         AMLastReport ?: @"尚未扫描到宿主窗口；请返回主页后重试。",
@@ -2218,7 +2224,7 @@ static UIView *AMDebugImageAtPoint(UIView *root, UIWindow *window, CGPoint point
         [presenter presentViewController:pick animated:YES completion:nil];
         return;
     }
-    NSMutableString *report = [NSMutableString stringWithFormat:@"AMapNoAds 1.0.0 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
+    NSMutableString *report = [NSMutableString stringWithFormat:@"人民的高德 1.0.1 智能点选诊断\n高德 %@\n窗口 %.0fx%.0f\n",
         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
         CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     NSArray<NSDictionary *> *rankedDiagnosis = AMDebugRankModuleCandidates(target, leaf, window, nil, point);
@@ -2676,7 +2682,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
     caption.font=sample.font ?: [UIFont systemFontOfSize:16];
     caption.textColor=sample.textColor ?: UIColor.labelColor;
     caption.highlightedTextColor=UIColor.secondaryLabelColor;
-    caption.text=@"AMapNoAds";
+    caption.text=@"人民的高德";
     caption.userInteractionEnabled=NO;
     caption.isAccessibilityElement=NO;
     row.accessibilityLabel=caption.text;
@@ -2889,7 +2895,7 @@ static void AMResolveList(UIScrollView *list) {
         button.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
         button.layer.cornerRadius=8;
         button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
-        [button setTitle:@"   AMapNoAds" forState:UIControlStateNormal];
+        [button setTitle:@"   人民的高德" forState:UIControlStateNormal];
         button.tintColor=UIColor.labelColor;
         [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
             UIView *sender=(UIView *)action.sender;
