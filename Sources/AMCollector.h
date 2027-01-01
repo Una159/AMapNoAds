@@ -147,14 +147,28 @@ static AMCaptureSession *AMCaptureActive;
         [b setTitle:title forState:UIControlStateNormal]; [b addTarget:self action:@selector(act:) forControlEvents:UIControlEventTouchUpInside];
         [self.bar addArrangedSubview:b];
     }
-    [w addSubview:self.bar]; [self position:NO]; [self refresh];
+    UIPanGestureRecognizer *drag=[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragBar:)];
+    drag.cancelsTouchesInView=YES;
+    [self.bar addGestureRecognizer:drag];
+    [w addSubview:self.bar]; [self position:YES]; [self refresh];
     __weak AMCaptureSession *weak=self;
     self.timer=[NSTimer scheduledTimerWithTimeInterval:0.85 repeats:YES block:^(NSTimer *t){ [weak sample]; }];
 }
 - (void)position:(BOOL)top {
     UIWindow *w=self.host;
-    self.bar.frame=CGRectMake(6,top?w.safeAreaInsets.top+4:w.bounds.size.height-w.safeAreaInsets.bottom-50,w.bounds.size.width-12,46);
+    self.bar.frame=CGRectMake(6,top?w.safeAreaInsets.top+4:w.bounds.size.height-w.safeAreaInsets.bottom-126,w.bounds.size.width-12,46);
     self.bar.autoresizingMask=UIViewAutoresizingFlexibleWidth|(top?UIViewAutoresizingFlexibleBottomMargin:UIViewAutoresizingFlexibleTopMargin);
+}
+- (void)dragBar:(UIPanGestureRecognizer *)pan {
+    UIWindow *w=self.host;
+    if (!w || self.bar.superview!=w) return;
+    CGRect f=self.bar.frame;
+    CGFloat y=f.origin.y+[pan translationInView:w].y;
+    CGFloat low=w.safeAreaInsets.top+4;
+    CGFloat high=w.bounds.size.height-w.safeAreaInsets.bottom-80-f.size.height;
+    f.origin.y=MAX(low,MIN(high,y));
+    self.bar.frame=f;
+    [pan setTranslation:CGPointZero inView:w];
 }
 - (UIView *)hit:(UIView *)v point:(CGPoint)pt {
     if (v==self.bar || v==self.shield || v.hidden || v.alpha<0.01 ||
