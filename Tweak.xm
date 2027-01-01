@@ -2769,6 +2769,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
     }
     row.appliedHeight=MAX(0.0,row.originalHeight+delta);
     scroll.contentSize=CGSizeMake(scroll.contentSize.width,row.appliedHeight);
+    [host bringSubviewToFront:row];
     return YES;
 }
 
@@ -2807,6 +2808,7 @@ static void AMResolveList(UIScrollView *list) {
     NSMutableDictionary<NSNumber *,UIView *> *rows=[NSMutableDictionary dictionary];
     CGFloat w=list.bounds.size.width;
     NSMutableArray<UIView *> *cards=[NSMutableArray array];
+    BOOL lane=NO,restriction=NO;
     for (NSUInteger i=0;i<nodes.count && i<1800;i++) {
         UIView *v=nodes[i];
         if (v.hidden || v.alpha<0.01) continue;
@@ -2819,6 +2821,8 @@ static void AMResolveList(UIScrollView *list) {
         if (h>64 || v==list || h<10) continue;
         NSString *label=AMRowString(v);
         if (!label.length) continue;
+        if ([label isEqualToString:@"车道级导航"]) lane=YES;
+        if ([label isEqualToString:@"避开限行"]) restriction=YES;
         NSUInteger idx=[AMHideTitles() indexOfObject:label];
         if ([label isEqualToString:@"帐号与安全"]) idx=1;
         if (idx>=AMNavigationSection) continue;
@@ -2879,7 +2883,9 @@ static void AMResolveList(UIScrollView *list) {
     BOOL hasTail=rows[@8] || rows[@9] || rows[@11];
     BOOL settingsList=rows.count>=3 && hasTail && (rows[@1] || rows[@2] ||
         (rows[@6] && rows[@10] && rows[@11]));
-    if (!settingsList) return;
+    // A shortened settings page can contain only navigation and account.
+    BOOL shortList=rows[@1] && ((lane && restriction) || (rows[@0] && (lane || restriction)));
+    if (!settingsList && !shortList) return;
     if (!AMSettingsLists) AMSettingsLists=[NSHashTable weakObjectsHashTable];
     [AMSettingsLists addObject:list];
     UIView *account=rows[@1];
@@ -2916,7 +2922,17 @@ static void AMResolveList(UIScrollView *list) {
             [account.superview addSubview:button];
         } else {
             button.tag=73142;
-            button.frame=CGRectMake(8,MAX(list.contentSize.height,list.bounds.size.height-60)+4,w-16,52);
+            CGFloat y=list.contentSize.height+4;
+            if (shortList && !hasTail && account) {
+                CGFloat after=CGRectGetMaxY([account convertRect:account.bounds toView:list])+8;
+                BOOL clear=YES;
+                for (UIView *card in cards) {
+                    if (card.hidden || card==account) continue;
+                    if (CGRectIntersectsRect([card convertRect:card.bounds toView:list],CGRectMake(8,after,w-16,52))) { clear=NO; break; }
+                }
+                if (clear && after<=y+4) y=after;
+            }
+            button.frame=CGRectMake(8,y,w-16,52);
             UIEdgeInsets inset=list.contentInset;
             inset.bottom+=60;
             list.contentInset=inset;
