@@ -1,16 +1,16 @@
-# AMapNoAds
+# 人民的高德
 
 [![Build](https://github.com/Una159/AMapNoAds/actions/workflows/build.yml/badge.svg)](https://github.com/Una159/AMapNoAds/actions/workflows/build.yml)
 [![iOS](https://img.shields.io/badge/iOS-15%2B-black?logo=apple)](https://developer.apple.com/ios/)
 [![Theos](https://img.shields.io/badge/build-Theos-2f6fdd)](https://theos.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-AMapNoAds 是面向 **高德地图 iOS** 的界面精简与交互定制插件。项目采用 Theos / Logos 构建，当前主要针对 **高德地图 17.06.0** 做结构适配与真机验证。
+人民的高德（AMapNoAds）是面向 **高德地图 iOS** 的界面精简与个性化设置项目，主要适配高德地图 17.06.0。支持按需隐藏不常用的界面入口与推广模块，保留地图、导航及原有核心功能。
 
-项目目标不是简单地“把视图隐藏掉”，而是在尽量不破坏宿主导航、列表复用、底栏状态和页面生命周期的前提下，对已确认的 UI 模块进行**可逆、可诊断、可回退**的精简。
+项目以简洁、流畅、可恢复为目标，各项自定义设置独立管理，可根据个人使用习惯开启或关闭。
 
-> 当前状态：**Release Candidate / device-validation in progress**  
-> 编译成功不等于稳定版。Stable 版本必须通过真机回归清单。
+> 当前开发版本：**1.0.1**  
+> 新版使用说明和首次确认流程已更新，仍需完成构建及真机验收。
 
 ---
 
@@ -34,7 +34,7 @@ AMapNoAds 是面向 **高德地图 iOS** 的界面精简与交互定制插件。
 
 ### Safe customization
 
-- 双指长按打开插件设置。
+- 插件设置提供独立功能开关；首次使用前阅读使用说明并完成文字确认。
 - 分页面、分功能组管理自定义规则。
 - 自定义规则默认采用 fail-safe 策略；异常规则不会无条件持续修改页面。
 - 支持逐项恢复、规则暂停及整体回退。
@@ -152,13 +152,13 @@ Diagnostics are intentionally structural. The plugin may record information such
 - scan timing;
 - layout and lifecycle counters.
 
-The diagnostics are designed **not** to collect account credentials, map locations, screenshots, user-entered text or business transaction data.
+常规诊断以结构信息为主。可选的手动采集器会导出局部截图及界面文字；请避免采集敏感页面，并在分享前检查内容。诊断不应记录凭据、订单及其他敏感业务数据。
 
 ---
 
 ## Development status
 
-Current line: **0.6.x RC**
+Current line: **1.0.1 · device validation**
 
 Recent engineering focus:
 
@@ -182,7 +182,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Disclaimer
 
-This project is an independent compatibility/customization project and is not affiliated with or endorsed by AutoNavi / AMap.
+本项目为独立的界面定制项目，与高德地图官方无关。免费提供，仅供个人学习与研究，禁止倒卖或用于商业用途；请遵守插件内使用说明。
 
 Do not test UI modification behavior while driving or in any situation where navigation reliability is safety-critical.
 
