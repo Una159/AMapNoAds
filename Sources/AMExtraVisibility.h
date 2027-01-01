@@ -38,6 +38,56 @@ static void AMLiveTrack(UIView *v) {
     if (!AMLiveHosts) AMLiveHosts=[NSHashTable weakObjectsHashTable];
     [AMLiveHosts addObject:v];
 }
+// Use the original slots for recognition even after moving the remaining controls.
+static char AMTabPlacement;
+static NSHashTable<UIView *> *AMMovedTabs;
+static CGFloat AMTabOriginalX(UIView *item, UIWindow *win) {
+    NSArray *saved=objc_getAssociatedObject(item,&AMTabPlacement);
+    CGFloat x=CGRectGetMidX(AMRect(item,win));
+    if (saved && fabs(item.center.x-[saved[1] doubleValue])<.5 &&
+        fabs(win.bounds.size.width-[saved[2] doubleValue])<.5) return [saved[3] doubleValue];
+    return x;
+}
+static void AMResetTabPositions(void) {
+    for (UIView *v in AMMovedTabs.allObjects) {
+        NSArray *saved=objc_getAssociatedObject(v,&AMTabPlacement);
+        if (saved && fabs(v.center.x-[saved[1] doubleValue])<.5)
+            v.center=CGPointMake([saved[0] doubleValue],v.center.y);
+        objc_setAssociatedObject(v,&AMTabPlacement,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [AMMovedTabs removeAllObjects];
+}
+static void AMDistributeTabs(NSArray<UIView *> *items, UIWindow *win) {
+    CGFloat w=win.bounds.size.width;
+    if (w<=0) return;
+    CGFloat left=w,right=0;
+    for (UIView *v in items) {
+        CGFloat x=AMTabOriginalX(v,win);
+        left=MIN(left,x); right=MAX(right,x);
+    }
+    if (left<0 || left>w*.19 || right<w*.81 || right>w) return;
+    NSUInteger intervals=4-[AMExtraEnabled countOfIndexesInRange:NSMakeRange(301,3)];
+    for (UIView *v in items) {
+        CGFloat x=AMTabOriginalX(v,win);
+        NSInteger k=lround((x-left)*4/(right-left));
+        if (k<1 || k>3 || [AMExtraEnabled containsIndex:300+k]) continue;
+        if (fabs(x-(left+k*(right-left)/4))>w*.05) continue;
+        BOOL nested=NO;
+        for (UIView *p=v.superview;p && p!=win;p=p.superview)
+            if ([items containsObject:p]) { nested=YES; break; }
+        if (nested || v.superview.bounds.size.width<w*.65) continue;
+        NSUInteger slot=k-[AMExtraEnabled countOfIndexesInRange:NSMakeRange(301,k-1)];
+        CGFloat target=left+(right-left)*slot/intervals;
+        CGPoint center=[v.superview convertPoint:v.center toView:win];
+        if (fabs(center.x-target)<.5) continue;
+        CGPoint dest=[v.superview convertPoint:CGPointMake(target,center.y) fromView:win];
+        CGFloat old=[v.superview convertPoint:CGPointMake(x,center.y) fromView:win].x;
+        objc_setAssociatedObject(v,&AMTabPlacement,@[@(old),@(dest.x),@(w),@(x)],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!AMMovedTabs) AMMovedTabs=[NSHashTable weakObjectsHashTable];
+        [AMMovedTabs addObject:v];
+        v.center=CGPointMake(dest.x,v.center.y);
+    }
+}
 static void AMLiveBar(UIView *bar) {
     UIWindow *win=bar.window;
     if (!win) return;
@@ -62,13 +112,14 @@ static void AMLiveBar(UIView *bar) {
     NSMutableIndexSet *slots=[NSMutableIndexSet indexSet];
     NSArray<UIView *> *both=[tabs arrayByAddingObjectsFromArray:system];
     for (UIView *item in both) {
-        CGFloat x=CGRectGetMidX(AMRect(item,win))/MAX(w,1);
+        CGFloat x=AMTabOriginalX(item,win)/MAX(w,1);
         if (x>0 && x<1 && fabs(x*5-floor(x*5)-.5)<.32)
             [slots addIndex:(NSUInteger)(x*5)];
     }
     if (slots.count==5) {
+        AMDistributeTabs(both,win);
         for (UIView *item in both) {
-            CGFloat x=CGRectGetMidX(AMRect(item,win))/MAX(w,1);
+            CGFloat x=AMTabOriginalX(item,win)/MAX(w,1);
             if (x>=.2 && x<.8 && fabs(x*5-floor(x*5)-.5)<.32)
                 AMNativeSet(item,[AMExtraEnabled containsIndex:300+(NSUInteger)(x*5)]);
         }
@@ -77,11 +128,12 @@ static void AMLiveBar(UIView *bar) {
     for (NSArray<UIView *> *group in @[tabs,system]) {
         if (group.count!=5) continue;
         NSArray<UIView *> *sorted=[group sortedArrayUsingComparator:^NSComparisonResult(UIView *a,UIView *b){
-            return [@(CGRectGetMidX(AMRect(a,win))) compare:@(CGRectGetMidX(AMRect(b,win)))];
+            return [@(AMTabOriginalX(a,win)) compare:@(AMTabOriginalX(b,win))];
         }];
         BOOL valid=YES;
         for (NSUInteger k=0;k<5;k++)
-            if (fabs(CGRectGetMidX(AMRect(sorted[k],win))-w*(k+.5)/5)>w*.093) valid=NO;
+            if (fabs(AMTabOriginalX(sorted[k],win)-w*(k+.5)/5)>w*.093) valid=NO;
+        if (valid) AMDistributeTabs(sorted,win);
         if (valid) for (NSUInteger k=1;k<=3;k++) AMNativeSet(sorted[k],[AMExtraEnabled containsIndex:300+k]);
     }
 }
@@ -224,7 +276,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     BOOL ride=labels[@"你要去哪儿"] || labels[@"高德打车"] || (labels[@"顺风车"] && labels[@"企业用车"]) ||
               (labels[@"帮人叫车"] && labels[@"接送机"]);
     BOOL mine=(labels[@"待评价"] && (labels[@"钱包卡券"] || labels[@"借钱"])) ||
-              labels[@"编辑资料"] || (labels[@"达人任务"] && labels[@"足迹"]);
+              labels[@"编辑资料"] || labels[@"年度出行报告"] || (labels[@"达人任务"] && labels[@"足迹"]);
     for (UIView *p in nodes) {
         if (p.window!=win || (p.hidden && !AMExtraOwned(state,p))) continue;
         CGSize z=p.bounds.size;
@@ -297,7 +349,8 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
                     case 506: minH=56; maxH=92; break;
                     case 507: minH=80; maxH=119; break;
                     case 600: minH=92; maxH=170; break;
-                    case 601: case 609: minH=92; maxH=125; break;
+                    case 601: minH=92; maxH=125; break;
+                    case 609: minH=78; maxH=145; break;
                     case 610: minH=82; maxH=160; break;
                     case 611: minH=70; maxH=118; break;
                     default: continue;
@@ -395,6 +448,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
         BOOL vertical=YES, horizontal=YES;
         for (UIView *v in p.subviews) {
             if ((v.hidden && ![hide containsObject:v]) || CGRectIsEmpty(v.frame)) continue;
+            if (v.bounds.size.height<8 && !v.userInteractionEnabled) continue;
             if (!AMExtraAJX(v) || !CGAffineTransformIsIdentity(v.transform)) { vertical=horizontal=NO; break; }
             if (v.frame.size.width<p.bounds.size.width*.78) vertical=NO;
             if (v.frame.size.height<p.bounds.size.height*.72) horizontal=NO;
@@ -472,6 +526,7 @@ static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUIntege
             ([t containsString:@"长按说话"] || [t isEqualToString:@"AI"] || [t isEqualToString:@"Ai"]))
             t=@"长按说话";
         if ([t containsString:@"你要去哪"]) t=@"你要去哪儿";
+        if ([t containsString:@"年度出行报告"]) t=@"年度出行报告";
         if ([t containsString:@"编辑资料"]) t=@"编辑资料";
         if ([t isEqualToString:@"AI长按说话"] || [t isEqualToString:@"按住说话"] || [t isEqualToString:@"长按对话"] || [t isEqualToString:@"AI\n长按说话"]) t=@"长按说话";
         if ([t hasPrefix:@"扫街榜"] || [t hasPrefix:@"高德扫街榜"]) t=@"扫街榜";
@@ -520,6 +575,7 @@ static void AMExtraRefresh(void) {
             if (AMGet(AMExtraKey(tag),NO)) [enabled addIndex:tag];
         }
     }
+    AMResetTabPositions();
     AMExtraEnabled=enabled;
     BOOL wasLive=AMLiveAds;
     AMLiveAds=AMFocusedAds();
