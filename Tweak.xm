@@ -2937,10 +2937,13 @@ static void AMFindSettingsCard(UIView *root) {
     }
 }
 
+#import "Sources/AMExtraVisibility.h"
+
 %group AM_InlineAJX
 %hook AJXContainerView
 - (void)didMoveToWindow {
     %orig;
+    AMExtraAttached(((UIView *)self).window);
     UIView *card=(UIView *)self;
     if (!card.window) return;
     if (card.bounds.size.width<280 || card.bounds.size.height<46 || card.bounds.size.height>62) {
@@ -3077,6 +3080,7 @@ static void AMInstallLiveHooks(void) {
             for (UIScrollView *list in AMSettingsLists.allObjects) AMQueueSettingsList(list);
         });
     }];
+    AMExtraRefresh();
     AMLifecycleInstall(^{ AMRefreshEntrypoints(); });
     %init(AM_FocusedCoupons);
     AMInstallLiveHooks();

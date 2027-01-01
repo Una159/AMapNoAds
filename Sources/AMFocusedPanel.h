@@ -108,6 +108,22 @@ static NSString *AMHideKey(NSUInteger index) {
              @"hideNavigationSection",@"hidePlacesSection"][index];
 }
 
+static NSArray<NSArray<NSString *> *> *AMExtraGroups(void) {
+    static NSArray *groups;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        groups=@[@[@"地图与底栏",@"扫街榜",@"探索",@"长按说话",@"打车"],
+                 @[@"打车快捷入口",@"回家",@"上班",@"顺风车",@"企业用车",@"秒送",@"出境用车",@"福利中心",@"包时用车",@"助老打车",@"右侧头像",@"右侧券",@"右侧企"],
+                 @[@"打车活动",@"活动专区",@"出行优惠套餐",@"会员卡片",@"会员专属里程活动",@"限时秒杀",@"里程抽奖"],
+                 @[@"我的页面",@"足迹",@"个性化卡片",@"语音包",@"车标",@"订单",@"收藏",@"待评价",@"钱包卡券",@"借钱",@"全景地图推广",@"达人任务",@"活动推荐栏",@"消息",@"添加好友"]];
+    });
+    return groups;
+}
+static NSString *AMExtraKey(NSInteger tag) {
+    return [NSString stringWithFormat:@"hideModule.%ld",(long)tag];
+}
+static void AMExtraRefresh(void);
+
 @interface AMFocusedPanel : UITableViewController
 @property(nonatomic,assign) BOOL am_noticeShown;
 @end
@@ -156,12 +172,13 @@ static NSString *AMHideKey(NSUInteger index) {
 }
 - (void)am_closePanel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 3; }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0 ? 3 : section==1 ? (NSInteger)AMHideTitles().count : 1; }
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return section==0 ? @"清理" : section==1 ? @"隐藏设置项" : @"调试"; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 3+AMExtraGroups().count; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3].count-1; return section==0 ? 3 : section==1 ? (NSInteger)AMHideTitles().count : 1; }
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3][0]; return section==0 ? @"清理" : section==1 ? @"隐藏设置项" : @"调试"; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if (section==0) return @"仅处理明确的广告、领券推广和可选版本更新。保留登录、支付与安全提示。";
     if (section==1) return @"开启后隐藏高德设置首页的对应项目。关闭可恢复。仅改变入口显示，原功能和数据不变。";
+    if (section>=3) return section==3 ? @"仅隐藏入口。关闭开关可恢复，部分页面需重新进入。" : nil;
     NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
     return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。FLEX 仅本次运行有效，请避开账户和支付页面。",
         AMDebugVersion(),build,(int)AMSplashPresenterInstalled+(int)AMImageSplashReady+(int)AMVideoSplashReady,
@@ -169,6 +186,18 @@ static NSString *AMHideKey(NSUInteger index) {
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    if (path.section>=3) {
+        NSString *title=AMExtraGroups()[path.section-3][path.row+1];
+        cell.textLabel.text=title;
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;
+        UISwitch *control=[UISwitch new];
+        control.tag=100*path.section+path.row;
+        control.on=AMGet(AMExtraKey(control.tag),NO);
+        control.accessibilityLabel=title;
+        [control addTarget:self action:@selector(am_toggle:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView=control;
+        return cell;
+    }
     NSInteger index=path.section==2 ? 3 : path.section==1 ? 4+path.row : path.row;
     cell.textLabel.text=index>=4 ? AMHideTitles()[index-4] : @[@"全局去广告",@"屏蔽优惠券弹窗",@"屏蔽更新提示",@"FLEX 调试器"][index];
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
@@ -182,6 +211,7 @@ static NSString *AMHideKey(NSUInteger index) {
     return cell;
 }
 - (void)am_toggle:(UISwitch *)sender {
+    if (sender.tag>=300) { AMSet(AMExtraKey(sender.tag),sender.on); AMExtraRefresh(); return; }
     if (sender.tag>=4 && sender.tag<4+(NSInteger)AMHideTitles().count) {
         AMSet(AMHideKey(sender.tag-4),sender.on);
         [NSNotificationCenter.defaultCenter postNotificationName:@"AMSettingsVisibilityChanged" object:nil];
