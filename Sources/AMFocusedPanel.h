@@ -125,7 +125,7 @@ static NSString *AMExtraKey(NSInteger tag) {
 static void AMExtraRefresh(void);
 
 @interface AMFocusedPanel : UITableViewController
-@property(nonatomic,weak) UIAlertAction *am_phraseConfirm;
+@property(nonatomic,weak) UIAlertController *am_usageAlert;
 @end
 @implementation AMFocusedPanel
 - (void)viewDidLoad {
@@ -134,12 +134,22 @@ static void AMExtraRefresh(void);
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(am_closePanel)];
 }
 - (void)am_phraseChanged:(UITextField *)field {
-    self.am_phraseConfirm.enabled=[field.text isEqualToString:AMUsagePhrase];
+    UIAlertController *alert=self.am_usageAlert;
+    if (!alert || alert.isBeingDismissed || field!=alert.textFields.firstObject ||
+        field.markedTextRange || ![field.text isEqualToString:AMUsagePhrase]) return;
+    self.am_usageAlert=nil;
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:AMUsageKey];
+    [alert dismissViewControllerAnimated:YES completion:^{
+        self.tableView.userInteractionEnabled=YES;
+        [self.tableView reloadData];
+        AMExtraRefresh();
+        [NSNotificationCenter.defaultCenter postNotificationName:@"AMSettingsVisibilityChanged" object:nil];
+    }];
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (AMUsageAccepted() || self.presentedViewController || !self.view.window) return;
-    NSString *message=[NSString stringWithFormat:@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。\n\n请输入「%@」后继续使用。",AMUsagePhrase];
+    NSString *message=[NSString stringWithFormat:@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。\n\n输入「%@」后自动进入。",AMUsagePhrase];
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"人民的高德" message:message preferredStyle:UIAlertControllerStyleAlert];
     alert.modalInPresentation=YES;
     __weak AMFocusedPanel *weakSelf=self;
@@ -148,22 +158,11 @@ static void AMExtraRefresh(void);
         field.clearButtonMode=UITextFieldViewModeWhileEditing;
         [field addTarget:weakSelf action:@selector(am_phraseChanged:) forControlEvents:UIControlEventEditingChanged];
     }];
-    UITextField *input=alert.textFields.firstObject;
-    UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"验证并继续" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        AMFocusedPanel *panel=weakSelf;
-        if (![input.text isEqualToString:AMUsagePhrase]) { [panel am_closePanel]; return; }
-        [NSUserDefaults.standardUserDefaults setBool:YES forKey:AMUsageKey];
-        panel.tableView.userInteractionEnabled=YES;
-        [panel.tableView reloadData];
-        AMExtraRefresh();
-        [NSNotificationCenter.defaultCenter postNotificationName:@"AMSettingsVisibilityChanged" object:nil];
-    }];
-    self.am_phraseConfirm=confirm;
-    confirm.enabled=NO;
+    self.am_usageAlert=alert;
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
         [weakSelf am_closePanel];
     }]];
-    [alert addAction:confirm];
+
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)am_closePanel { [self dismissViewControllerAnimated:YES completion:nil]; }

@@ -2513,6 +2513,8 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
 
 static char AMSettingsFallback, AMResolvedIndex;
 static void AMResolveList(UIScrollView *list);
+static NSHashTable<UIScrollView *> *AMSettingsLists;
+static NSHashTable<UIView *> *AMMountedEntries;
 static BOOL AMMountSettingsCard(UIView *account);
 
 @implementation AMInlineSettingsRow
@@ -2670,6 +2672,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
     if (gap<3 || gap>16) return NO;
     CGFloat delta=a.size.height+gap;
     AMInlineSettingsRow *row=[[AMInlineSettingsRow alloc] initWithFrame:CGRectOffset(a,0,delta)];
+    row.accessibilityIdentifier=@"AMPluginEntry";
     row.accountCard=account;
     row.list=scroll;
     row.changes=[NSMapTable weakToStrongObjectsMapTable];
@@ -2700,6 +2703,10 @@ static BOOL AMMountSettingsCard(UIView *account) {
         if (AMGet(AMHideKey(i),NO)) [enabled addIndex:i];
     row.originalHeight=scroll.contentSize.height;
     [host addSubview:row];
+    if (!AMMountedEntries) AMMountedEntries=[NSHashTable weakObjectsHashTable];
+    [AMMountedEntries addObject:row];
+    if (!AMSettingsLists) AMSettingsLists=[NSHashTable weakObjectsHashTable];
+    [AMSettingsLists addObject:scroll];
     [NSNotificationCenter.defaultCenter addObserver:row selector:@selector(refreshVisibility:) name:@"AMSettingsVisibilityChanged" object:nil];
     // The navigation section precedes the account card in both AJX layouts.
     CGFloat navOffset=0;
@@ -2767,7 +2774,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
 
 // Some AJX pages draw text in layers and add several wrappers per section.
 static char AMSettingsPending, AMSettingsHidden;
-static NSHashTable<UIScrollView *> *AMSettingsLists;
+
 static NSString *AMRowString(UIView *v) {
     NSString *s=nil;
     if ([v isKindOfClass:UILabel.class]) s=((UILabel *)v).text;
@@ -2869,7 +2876,10 @@ static void AMResolveList(UIScrollView *list) {
         }
         if (rows[@1]==account && rows.count>=6) break;
     }
-    if (rows.count<3 || (!rows[@1] && !rows[@2]) || (!rows[@8] && !rows[@9] && !rows[@11])) return;
+    BOOL hasTail=rows[@8] || rows[@9] || rows[@11];
+    BOOL settingsList=rows.count>=3 && hasTail && (rows[@1] || rows[@2] ||
+        (rows[@6] && rows[@10] && rows[@11]));
+    if (!settingsList) return;
     if (!AMSettingsLists) AMSettingsLists=[NSHashTable weakObjectsHashTable];
     [AMSettingsLists addObject:list];
     UIView *account=rows[@1];
@@ -2889,9 +2899,9 @@ static void AMResolveList(UIScrollView *list) {
         [prior addObject:target];
         target.hidden=YES;
     }
-    if (account) {
+    {
         UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
-        button.frame=account.frame;
+        button.accessibilityIdentifier=@"AMPluginEntry";
         button.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
         button.layer.cornerRadius=8;
         button.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
@@ -2901,11 +2911,12 @@ static void AMResolveList(UIScrollView *list) {
             UIView *sender=(UIView *)action.sender;
             if (sender.window) AMPresentSettings(sender.window);
         }] forControlEvents:UIControlEventTouchUpInside];
-        if ([prior containsObject:account]) {
+        if (account && [prior containsObject:account]) {
+            button.frame=account.frame;
             [account.superview addSubview:button];
         } else {
             button.tag=73142;
-            button.frame=CGRectMake(8,list.contentSize.height+4,w-16,52);
+            button.frame=CGRectMake(8,MAX(list.contentSize.height,list.bounds.size.height-60)+4,w-16,52);
             UIEdgeInsets inset=list.contentInset;
             inset.bottom+=60;
             list.contentInset=inset;
@@ -2986,13 +2997,39 @@ static void AMFindSettingsCard(UIView *root) {
 %end
 %end
 
+static void AMEnsureSettingsAccess(UIViewController *owner) {
+    if (!owner.viewIfLoaded.window || owner.isBeingDismissed) return;
+    AMFindSettingsCard(owner.viewIfLoaded);
+    UINavigationItem *item=owner.navigationItem;
+    if (!owner.navigationController || owner.navigationController.navigationBarHidden) return;
+    NSMutableArray<UIBarButtonItem *> *buttons=[NSMutableArray arrayWithArray:item.rightBarButtonItems ?: @[]];
+    UIBarButtonItem *ours=nil;
+    for (UIBarButtonItem *b in buttons)
+        if (b.target==owner && b.action==NSSelectorFromString(@"am_openSettings")) ours=b;
+    BOOL visible=NO;
+    for (UIView *entry in AMMountedEntries.allObjects)
+        if (entry.window && !entry.hidden && entry.alpha>0.01 && [entry isDescendantOfView:owner.viewIfLoaded]) { visible=YES; break; }
+    for (UIScrollView *list in AMSettingsLists.allObjects) {
+        if (![list isDescendantOfView:owner.viewIfLoaded]) continue;
+        UIView *entry=objc_getAssociatedObject(list,&AMSettingsFallback);
+        if (entry.window && !entry.hidden && entry.alpha>0.01) { visible=YES; break; }
+    }
+    if (visible && ours) {
+        [buttons removeObject:ours];
+        item.rightBarButtonItems=buttons;
+    } else if (!visible && !ours) {
+        UIBarButtonItem *entry=[[UIBarButtonItem alloc] initWithTitle:@"人民的高德" style:UIBarButtonItemStylePlain target:owner action:NSSelectorFromString(@"am_openSettings")];
+        [buttons addObject:entry];
+        item.rightBarButtonItems=buttons;
+    }
+}
 static void AMInstallSettingsButton(UIViewController *controller) {
     AMFindSettingsCard(controller.viewIfLoaded);
     __weak UIViewController *weakController=controller;
     for (NSNumber *delay in @[@0,@0.18,@0.65]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
             UIViewController *owner=weakController;
-            if (owner.viewIfLoaded.window && !owner.isBeingDismissed) AMFindSettingsCard(owner.viewIfLoaded);
+            AMEnsureSettingsAccess(owner);
         });
     }
 }

@@ -173,6 +173,12 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
         }
         if (!added) break;
     }
+    // Exclude settings lists and their wrappers from unrelated page rules.
+    if (hide.count) for (UIScrollView *list in AMSettingsLists.allObjects) {
+        if (list.window!=win) continue;
+        for (UIView *v in hide.allObjects)
+            if ([v isDescendantOfView:list] || [list isDescendantOfView:v]) [hide removeObject:v];
+    }
     BOOL changed=NO;
     for (UIView *v in state.keyEnumerator) {
         if (AMExtraOwned(state,v) && ![hide containsObject:v]) { changed=YES; break; }
