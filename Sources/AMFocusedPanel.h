@@ -175,7 +175,7 @@ static void AMExtraRefresh(void);
     if (section==1) return @"开启后隐藏高德设置首页的对应项目。关闭可恢复。仅改变入口显示，原功能和数据不变。";
     if (section>=3) return section==3 ? @"仅隐藏入口。关闭开关可恢复，部分页面需重新进入。" : nil;
     NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。采集器独立运行。点选后可选上级，点浏览继续滑动。最多 60 条，关闭即丢弃。导出含局部截图和文字，请避开敏感页面，分享前检查。",
+    return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。采集器独立运行。点选后先预览，确认正确再点记录；误选可撤销。仅记录已确认控件，最多 60 条，关闭即丢弃。导出含局部截图和文字，请避开敏感页面，分享前检查。",
         AMDebugVersion(),build,(int)AMSplashPresenterInstalled+(int)AMImageSplashReady+(int)AMVideoSplashReady,
         AMWidgetReady ? @"已挂载" : @"未挂载",(AMTAReady || AMLTMReady) ? @"已挂载" : @"双指长按备用"];
 }
