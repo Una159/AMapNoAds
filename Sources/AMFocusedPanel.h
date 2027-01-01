@@ -96,6 +96,15 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
     return later && upgrade;
 }
 
+static NSArray<NSString *> *AMHideTitles(void) {
+    return @[@"全部导航设置",@"账号与安全",@"足迹设置",@"常去地点管理",@"手机车机互联",@"停车支付助手",
+             @"通用",@"简体中文/Language",@"消息通知",@"存储空间",@"帮助与反馈",@"关于高德地图"];
+}
+static NSString *AMHideKey(NSUInteger index) {
+    return @[@"hideNavigationLink",@"hideAccountRow",@"hideFootprints",@"hidePlaces",@"hideCarLink",@"hideParking",
+             @"hideGeneral",@"hideLanguage",@"hideNotifications",@"hideStorage",@"hideHelp",@"hideAbout"][index];
+}
+
 @interface AMFocusedPanel : UITableViewController
 @property(nonatomic,assign) BOOL am_noticeShown;
 @end
@@ -113,7 +122,7 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
 
     NSString *notice=@"本插件免费，仅供个人学习与研究。禁止倒卖或用于商业用途。请在下载后 24 小时内卸载。";
     UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"免费插件使用须知"
-        message:[notice stringByAppendingString:@"\n\n请阅读，5 秒后可确认"] preferredStyle:UIAlertControllerStyleAlert];
+        message:[notice stringByAppendingString:@"\n\n请阅读，10 秒后可确认"] preferredStyle:UIAlertControllerStyleAlert];
     alert.modalInPresentation=YES;
     __weak AMFocusedPanel *weakSelf=self;
     UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"我知道了" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
@@ -127,15 +136,15 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
 
     __weak UIAlertController *weakAlert=alert;
     [self presentViewController:alert animated:YES completion:^{
-        for (NSInteger tick=1; tick<=5; tick++) {
+        for (NSInteger tick=1; tick<=10; tick++) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)tick*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
                 UIAlertController *current=weakAlert;
-                if (!current.presentingViewController || current.isBeingDismissed || current.presentedViewController) return;
-                if (tick==5) {
+                if (!current.presentingViewController || current.isBeingDismissed) return;
+                if (tick==10) {
                     current.message=[notice stringByAppendingString:@"\n\n请点击「我知道了」继续使用。"];
                     confirm.enabled=YES;
                 } else {
-                    current.message=[NSString stringWithFormat:@"%@\n\n请阅读，%ld 秒后可确认",notice,(long)(5-tick)];
+                    current.message=[NSString stringWithFormat:@"%@\n\n请阅读，%ld 秒后可确认",notice,(long)(10-tick)];
                 }
             });
         }
@@ -143,11 +152,12 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
 }
 - (void)am_closePanel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 2; }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0 ? 3 : 1; }
-- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return section==0 ? @"清理" : @"调试"; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 3; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section==0 ? 3 : section==1 ? (NSInteger)AMHideTitles().count : 1; }
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return section==0 ? @"清理" : section==1 ? @"隐藏设置项" : @"调试"; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if (section==0) return @"仅处理明确的广告、领券推广和可选版本更新。保留登录、支付与安全提示。";
+    if (section==1) return @"开启后隐藏高德设置首页的对应项目。关闭可恢复。仅改变入口显示，原功能和数据不变。";
     NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
     return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。FLEX 仅本次运行有效，请避开账户和支付页面。",
         AMDebugVersion(),build,(int)AMSplashPresenterInstalled+(int)AMImageSplashReady+(int)AMVideoSplashReady,
@@ -155,19 +165,24 @@ static BOOL AMOptionalUpgradeAlert(UIAlertController *alert) {
 }
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    NSInteger index=path.section==1 ? 3 : path.row;
-    cell.textLabel.text=@[@"全局去广告",@"屏蔽优惠券弹窗",@"屏蔽更新提示",@"FLEX 调试器"][index];
+    NSInteger index=path.section==2 ? 3 : path.section==1 ? 4+path.row : path.row;
+    cell.textLabel.text=index>=4 ? AMHideTitles()[index-4] : @[@"全局去广告",@"屏蔽优惠券弹窗",@"屏蔽更新提示",@"FLEX 调试器"][index];
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
     UISwitch *toggle=[UISwitch new];
     toggle.tag=index;
     toggle.accessibilityLabel=cell.textLabel.text;
     FLEXManager *manager=AMFocusedExplorer;
-    toggle.on=index==0 ? AMFocusedAds() : index==1 ? AMGet(@"couponPrompts",NO) : index==2 ? AMGet(@"optionalAppUpdate",NO) : (manager && !manager.isHidden);
+    toggle.on=index>=4 ? AMGet(AMHideKey(index-4),NO) : index==0 ? AMFocusedAds() : index==1 ? AMGet(@"couponPrompts",NO) : index==2 ? AMGet(@"optionalAppUpdate",NO) : (manager && !manager.isHidden);
     [toggle addTarget:self action:@selector(am_toggle:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView=toggle;
     return cell;
 }
 - (void)am_toggle:(UISwitch *)sender {
+    if (sender.tag>=4 && sender.tag<4+(NSInteger)AMHideTitles().count) {
+        AMSet(AMHideKey(sender.tag-4),sender.on);
+        [NSNotificationCenter.defaultCenter postNotificationName:@"AMSettingsVisibilityChanged" object:nil];
+        return;
+    }
     if (sender.tag==0) { AMSet(@"master",sender.on); AMSet(@"splash",sender.on); return; }
     if (sender.tag==1) { AMSet(@"couponPrompts",sender.on); return; }
     if (sender.tag==2) { AMSet(@"optionalAppUpdate",sender.on); return; }

@@ -2495,36 +2495,47 @@ static BOOL AMMethodMatches(Class cls, SEL selector, char returnType, unsigned i
 @interface AMInlineSettingsRow : UIButton
 @property(nonatomic,weak) UIView *accountCard;
 @property(nonatomic,weak) UIScrollView *list;
-@property(nonatomic,strong) NSHashTable<UIView *> *movedCards;
-@property(nonatomic) CGFloat displacement;
-@property(nonatomic) CGFloat appliedBottom;
-@property(nonatomic) CGFloat expandedHeight;
+@property(nonatomic,strong) NSMapTable<UIView *,NSArray *> *changes;
+@property(nonatomic) CGFloat originalHeight;
+@property(nonatomic) CGFloat appliedHeight;
 @end
+
+static BOOL AMMountSettingsCard(UIView *account);
 
 @implementation AMInlineSettingsRow
 - (void)openPanel { if (self.window) AMPresentSettings(self.window); }
+- (void)refreshVisibility:(NSNotification *)note {
+    UIView *account=self.accountCard;
+    [UIView performWithoutAnimation:^{
+        [self removeFromSuperview];
+        if (account.window) AMMountSettingsCard(account);
+    }];
+}
 - (void)willMoveToSuperview:(UIView *)parent {
     if (!parent && self.superview) {
-        CGAffineTransform shift = CGAffineTransformMakeTranslation(0,self.displacement);
-        for (UIView *card in self.movedCards) {
-            if (CGAffineTransformEqualToTransform(card.transform,shift)) card.transform = CGAffineTransformIdentity;
+        [NSNotificationCenter.defaultCenter removeObserver:self name:@"AMSettingsVisibilityChanged" object:nil];
+        for (UIView *v in self.changes.keyEnumerator) {
+            NSArray *state=[self.changes objectForKey:v];
+            if (v!=self.superview && ![v isDescendantOfView:self.superview]) continue;
+            if (CGRectEqualToRect(v.frame,[state[1] CGRectValue])) v.frame=[state[0] CGRectValue];
+            if ([state[2] boolValue]) v.hidden=NO;
         }
-        UIScrollView *scroll = self.list;
-        UIEdgeInsets inset = scroll.contentInset;
-        if (scroll && fabs(inset.bottom-self.appliedBottom)<0.1) {
-            inset.bottom -= self.displacement;
-            scroll.contentInset = inset;
-        }
-        UIView *host = self.superview;
-        if (self.expandedHeight>0 && fabs(host.frame.size.height-self.expandedHeight)<0.1) {
-            CGRect f=host.frame;
-            f.size.height-=self.displacement;
-            host.frame=f;
-        }
+        UIScrollView *list=self.list;
+        if (list && fabs(list.contentSize.height-self.appliedHeight)<0.1)
+            list.contentSize=CGSizeMake(list.contentSize.width,self.originalHeight);
     }
     [super willMoveToSuperview:parent];
 }
 @end
+
+// Keep weak view keys. Never retain the host through the button.
+static void AMChangeSettingsView(AMInlineSettingsRow *row, UIView *v, CGRect frame, BOOL hide) {
+    if (!v || v.hidden || (!hide && CGRectEqualToRect(frame,v.frame))) return;
+    CGRect before=v.frame;
+    if (hide) v.hidden=YES;
+    else v.frame=frame;
+    [row.changes setObject:@[[NSValue valueWithCGRect:before],[NSValue valueWithCGRect:v.frame],@(hide)] forKey:v];
+}
 
 static BOOL AMCardContains(UIView *root, NSSet *terms, UILabel *__autoreleasing *sample) {
     NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:root];
@@ -2538,6 +2549,67 @@ static BOOL AMCardContains(UIView *root, NSSet *terms, UILabel *__autoreleasing 
         [queue addObjectsFromArray:v.subviews];
     }
     return NO;
+}
+
+static UIView *AMSettingTarget(UIView *card, NSUInteger index) {
+    NSSet *terms=[NSSet setWithObject:AMHideTitles()[index]];
+    NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:card];
+    UIView *match=nil;
+    CGFloat width=card.bounds.size.width;
+    for (NSUInteger i=0;i<queue.count && i<144;i++) {
+        UIView *v=queue[i];
+        if (v.hidden || v.alpha<0.01) continue;
+        CGSize size=v.bounds.size;
+        BOOL shape=index==0 ? (size.width>=80 && size.width<width*0.6 && size.height<=52)
+                            : (size.width>=width*0.91 && size.height>=40 && size.height<=54);
+        if (shape && CGAffineTransformIsIdentity(v.transform) && AMCardContains(v,terms,NULL)) {
+            if (match && match!=v) return nil;
+            match=v;
+            continue;
+        }
+        [queue addObjectsFromArray:v.subviews];
+    }
+    return match;
+}
+
+// Collapse only regular rows sharing the same parent. Keep mixed cards intact.
+static CGFloat AMCollapseSettings(AMInlineSettingsRow *row, UIView *card, NSIndexSet *enabled) {
+    NSMutableSet<UIView *> *targets=[NSMutableSet set];
+    UIView *parent=nil;
+    for (NSUInteger i=2;i<AMHideTitles().count;i++) {
+        if (![enabled containsIndex:i]) continue;
+        UIView *v=AMSettingTarget(card,i);
+        if (!v) continue;
+        if (v==card) { AMChangeSettingsView(row,card,card.frame,YES); return card.frame.size.height; }
+        if (parent && parent!=v.superview) return 0;
+        parent=v.superview;
+        [targets addObject:v];
+    }
+    if (!targets.count) return 0;
+    NSArray<UIView *> *children=[parent.subviews sortedArrayUsingComparator:^NSComparisonResult(UIView *a,UIView *b) {
+        return [@(a.frame.origin.y) compare:@(b.frame.origin.y)];
+    }];
+    CGFloat removed=0;
+    for (UIView *v in children) {
+        if (v.hidden) continue;
+        if ([targets containsObject:v]) removed+=v.frame.size.height;
+    }
+    if (removed>card.bounds.size.height+0.5) return 0;
+    if (card.bounds.size.height-removed<20) {
+        AMChangeSettingsView(row,card,card.frame,YES);
+        return card.frame.size.height;
+    }
+    CGFloat offset=0;
+    for (UIView *v in children) {
+        if (v.hidden) continue;
+        if ([targets containsObject:v]) {
+            offset+=v.frame.size.height;
+            AMChangeSettingsView(row,v,v.frame,YES);
+        } else if (offset>0 && v.frame.size.width>parent.bounds.size.width*0.7) {
+            AMChangeSettingsView(row,v,CGRectOffset(v.frame,0,-offset),NO);
+        }
+    }
+    return removed;
 }
 
 static BOOL AMMountSettingsCard(UIView *account) {
@@ -2582,8 +2654,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
     AMInlineSettingsRow *row=[[AMInlineSettingsRow alloc] initWithFrame:CGRectOffset(a,0,delta)];
     row.accountCard=account;
     row.list=scroll;
-    row.displacement=delta;
-    row.movedCards=[NSHashTable weakObjectsHashTable];
+    row.changes=[NSMapTable weakToStrongObjectsMapTable];
     row.autoresizingMask=UIViewAutoresizingFlexibleWidth;
     UIColor *fill=account.backgroundColor;
     row.backgroundColor=(fill && CGColorGetAlpha(fill.CGColor)>0.01) ? fill : UIColor.secondarySystemGroupedBackgroundColor;
@@ -2601,21 +2672,43 @@ static BOOL AMMountSettingsCard(UIView *account) {
     arrow.tintColor=UIColor.tertiaryLabelColor;
     [row addSubview:arrow];
     [row addTarget:row action:@selector(openPanel) forControlEvents:UIControlEventTouchUpInside];
+    NSMutableIndexSet *enabled=[NSMutableIndexSet indexSet];
+    for (NSUInteger i=0;i<AMHideTitles().count;i++)
+        if (AMGet(AMHideKey(i),NO)) [enabled addIndex:i];
+    row.originalHeight=scroll.contentSize.height;
     [host addSubview:row];
+    [NSNotificationCenter.defaultCenter addObserver:row selector:@selector(refreshVisibility:) name:@"AMSettingsVisibilityChanged" object:nil];
+    if ([enabled containsIndex:0]) {
+        for (UIView *v in host.subviews) {
+            if (CGRectGetMaxY(v.frame)>a.origin.y+1 || v.frame.size.width<width*0.8) continue;
+            UIView *link=AMSettingTarget(v,0);
+            if (link) AMChangeSettingsView(row,link,link.frame,YES);
+        }
+    }
+    if ([enabled containsIndex:1]) {
+        AMChangeSettingsView(row,account,a,YES);
+        row.frame=a;
+        delta=0;
+    }
+    [below sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
+        return [@(left.frame.origin.y) compare:@(right.frame.origin.y)];
+    }];
     for (UIView *v in below) {
-        [row.movedCards addObject:v];
-        v.transform=CGAffineTransformMakeTranslation(0,delta);
+        CGRect frame=v.frame;
+        CGFloat removed=AMCollapseSettings(row,v,enabled);
+        if (v.hidden) { delta-=frame.size.height+gap; continue; }
+        frame.origin.y+=delta;
+        frame.size.height-=removed;
+        AMChangeSettingsView(row,v,frame,NO);
+        delta-=removed;
     }
     if (host!=scroll) {
         CGRect frame=host.frame;
-        frame.size.height+=delta;
-        row.expandedHeight=frame.size.height;
-        host.frame=frame;
+        frame.size.height=MAX(CGRectGetMaxY(row.frame),frame.size.height+delta);
+        AMChangeSettingsView(row,host,frame,NO);
     }
-    UIEdgeInsets inset=scroll.contentInset;
-    inset.bottom+=delta;
-    row.appliedBottom=inset.bottom;
-    scroll.contentInset=inset;
+    row.appliedHeight=MAX(0.0,row.originalHeight+delta);
+    scroll.contentSize=CGSizeMake(scroll.contentSize.width,row.appliedHeight);
     return YES;
 }
 
