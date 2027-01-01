@@ -95,6 +95,7 @@ static AMCaptureSession *AMCaptureActive;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,copy) NSString *lastSample;
 @property(nonatomic) BOOL busy;
+@property(nonatomic) BOOL recording;
 - (void)start:(UIWindow *)w;
 - (void)stop;
 - (void)sample;
@@ -111,6 +112,9 @@ static AMCaptureSession *AMCaptureActive;
     [[self button:3] setTitle:[NSString stringWithFormat:@"导出%lu",(unsigned long)self.records.count] forState:UIControlStateNormal];
     [self button:3].enabled=!self.busy && self.records.count>0;
     [self button:1].enabled=[self button:2].enabled=!self.shield.hidden && self.target!=nil;
+    BOOL ready=!self.busy && !self.shield.hidden && self.target && self.preview==self.target && self.records.count<60;
+    [[self button:6] setTitle:ready ? @"记录" : (self.target ? @"先预览" : @"未选中") forState:UIControlStateNormal];
+    [self button:6].enabled=ready;
 }
 - (void)restore {
     self.preview.hidden=NO;
@@ -140,7 +144,7 @@ static AMCaptureSession *AMCaptureActive;
     [self.shield addSubview:self.outline];
     self.bar=[UIStackView new]; self.bar.distribution=UIStackViewDistributionFillEqually;
     self.bar.backgroundColor=UIColor.secondarySystemBackgroundColor; self.bar.layer.cornerRadius=14;
-    for (NSString *title in @[@"点选",@"上级",@"预览",@"导出",@"换边",@"关闭"]) {
+    for (NSString *title in @[@"点选",@"上级",@"预览",@"导出",@"换边",@"关闭",@"未选中"]) {
         UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
         b.tag=self.bar.arrangedSubviews.count; b.titleLabel.font=[UIFont systemFontOfSize:14];
         b.titleLabel.adjustsFontSizeToFitWidth=YES;
@@ -151,8 +155,7 @@ static AMCaptureSession *AMCaptureActive;
     drag.cancelsTouchesInView=YES;
     [self.bar addGestureRecognizer:drag];
     [w addSubview:self.bar]; [self position:YES]; [self refresh];
-    __weak AMCaptureSession *weak=self;
-    self.timer=[NSTimer scheduledTimerWithTimeInterval:0.85 repeats:YES block:^(NSTimer *t){ [weak sample]; }];
+    // Capture only after the user has visually confirmed the selection.
 }
 - (void)position:(BOOL)top {
     UIWindow *w=self.host;
@@ -211,6 +214,7 @@ static AMCaptureSession *AMCaptureActive;
 }
 - (void)selectView:(UIView *)v automatic:(BOOL)automatic {
     UIWindow *w=self.host;
+    if (!self.recording) { self.target=nil; self.outline.hidden=YES; }
     [self refresh];
     if (!w || !v || v.window!=w || !AMCPickable(v,w)) return;
     NSMutableArray *chain=[NSMutableArray array], *nodes=[NSMutableArray array];
@@ -233,7 +237,8 @@ static AMCaptureSession *AMCaptureActive;
     CGRect r=AMRect(v,w);
     CGSize size=v.bounds.size;
     if (CGRectIsEmpty(r) || !isfinite(size.width) || !isfinite(size.height) ||
-        size.width<1 || size.height<1 || size.width>w.bounds.size.width*1.2 || size.height>w.bounds.size.height) return;
+        size.width<1 || size.height<1 || size.width>w.bounds.size.width*1.2 || size.height>w.bounds.size.height ||
+        (r.size.width>=w.bounds.size.width*0.85 && r.size.height>=w.bounds.size.height*0.8)) return;
     NSString *page=AMDebugOwner(v);
     if (!self.shield.hidden) {
         self.target=v; self.lastSample=nil;
@@ -241,7 +246,7 @@ static AMCaptureSession *AMCaptureActive;
         self.outline.hidden=NO;
         [self refresh];
     }
-    if (self.records.count>=60) return;
+    if (!self.recording || automatic || self.records.count>=60) return;
     NSDictionary *data=@{@"imageHash":@([v isKindOfClass:UIImageView.class] ? ((UIImageView *)v).image.hash : 0),@"page":page,@"chain":chain,@"tree":nodes,@"truncated":@(truncated),
         @"windowFrame":NSStringFromCGRect(r),@"normalized":AMDebugGeometry(v,w)};
     NSData *identity=[NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingSortedKeys error:NULL];
@@ -289,6 +294,14 @@ static AMCaptureSession *AMCaptureActive;
         case 3: [self share]; break;
         case 4: [self position:CGRectGetMidY(self.bar.frame)>CGRectGetMidY(self.host.bounds)]; break;
         case 5: [self stop]; return;
+        case 6:
+            if (v && self.preview==v && !self.shield.hidden && v.window==self.host) {
+                [self restore];
+                self.recording=YES;
+                [self selectView:v automatic:NO];
+                self.recording=NO;
+            }
+            break;
     }
     [self refresh];
 }
