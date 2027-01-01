@@ -227,7 +227,7 @@ static void AMExtraRefresh(void);
         [NSNotificationCenter.defaultCenter postNotificationName:@"AMSettingsVisibilityChanged" object:nil];
         return;
     }
-    if (sender.tag==0) { AMSet(@"master",sender.on); AMSet(@"splash",sender.on); return; }
+    if (sender.tag==0) { AMSet(@"master",sender.on); AMSet(@"splash",sender.on); AMExtraRefresh(); return; }
     if (sender.tag==1) { AMSet(@"couponPrompts",sender.on); return; }
     if (sender.tag==2) { AMSet(@"optionalAppUpdate",sender.on); return; }
     if (!sender.on) { [AMFocusedExplorer hideExplorer]; AMFocusedExplorer=nil; return; }

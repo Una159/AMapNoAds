@@ -1397,7 +1397,7 @@ static BOOL AMConfirmedCombinedWidget(UIView *view, UIWindow *window) {
 static BOOL AMConfirmedRankOrb(UIView *view, UIWindow *window) {
     if (![NSStringFromClass(view.class) isEqualToString:@"WINAJXCombinedWidgetView"] ||
         ![NSStringFromClass(view.superview.class) isEqualToString:@"MapWidgetContainerView"] ||
-        ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"17.06.0"]) return NO;
+        ![@[@"17.06.0",@"17.6.0",@"17.07.1",@"17.7.1"] containsObject:AMDebugVersion()]) return NO;
     CGRect r = AMRect(view, window);
     CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
     CGFloat side = CGRectGetWidth(r);
@@ -2959,9 +2959,58 @@ static void AMFindSettingsCard(UIView *root) {
 
 %group AM_ExtraTabs
 %hook WINTabBar
+- (void)layoutSubviews {
+    %orig;
+    AMLiveBar((UIView *)self);
+}
 - (void)didMoveToWindow {
     %orig;
     AMExtraAttached((UIView *)self);
+}
+%end
+%end
+
+%group AM_LiveRank
+%hook WINAJXCombinedWidgetView
+- (void)layoutSubviews {
+    %orig;
+    AMLiveOrb((UIView *)self);
+}
+%end
+%end
+
+%group AM_LiveLabel
+%hook AJXLabel
+- (void)layoutSubviews {
+    %orig;
+    AMFeedLabelLayout((UIView *)self);
+}
+%end
+%end
+
+%group AM_LiveCells
+%hook UICollectionViewCell
+- (void)prepareForReuse {
+    UIView *card=((UICollectionViewCell *)self).contentView;
+    objc_setAssociatedObject(card,&AMFeedChecked,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (AMLiveHidden.count) AMLiveSet(card,NO);
+    %orig;
+}
+- (void)layoutSubviews {
+    %orig;
+    if (AMLiveAds) AMFeedFirstLayout(((UICollectionViewCell *)self).contentView);
+}
+%end
+%hook UITableViewCell
+- (void)prepareForReuse {
+    UIView *card=((UITableViewCell *)self).contentView;
+    objc_setAssociatedObject(card,&AMFeedChecked,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (AMLiveHidden.count) AMLiveSet(card,NO);
+    %orig;
+}
+- (void)layoutSubviews {
+    %orig;
+    if (AMLiveAds) AMFeedFirstLayout(((UITableViewCell *)self).contentView);
 }
 %end
 %end
@@ -3095,6 +3144,16 @@ static void AMInstallLiveHooks(void) {
         AMWidgetReady=YES;
         %init(AM_FocusedAds);
     }
+    static BOOL rankReady=NO, labelReady=NO;
+    if (!rankReady && supported && [widget isSubclassOfClass:UIView.class] && AMMethodMatches(widget,@selector(layoutSubviews),'v',0)) {
+        rankReady=YES;
+        %init(AM_LiveRank);
+    }
+    Class labelClass=NSClassFromString(@"AJXLabel");
+    if (!labelReady && [labelClass isSubclassOfClass:UIView.class] && AMMethodMatches(labelClass,@selector(layoutSubviews),'v',0)) {
+        labelReady=YES;
+        %init(AM_LiveLabel);
+    }
     static BOOL tabReady=NO;
     Class tabClass=NSClassFromString(@"WINTabBar");
     if (!tabReady && [tabClass isSubclassOfClass:UIView.class] &&
@@ -3133,6 +3192,7 @@ static void AMInstallLiveHooks(void) {
     }];
     AMExtraRefresh();
     AMLifecycleInstall(^{ AMRefreshEntrypoints(); });
+    %init(AM_LiveCells);
     %init(AM_FocusedCoupons);
     AMInstallLiveHooks();
     dispatch_async(dispatch_get_main_queue(), ^{ AMStartEntrypoints(); });
