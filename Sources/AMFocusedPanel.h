@@ -173,14 +173,14 @@ static void AMExtraRefresh(void);
 - (void)am_closePanel { [self dismissViewControllerAnimated:YES completion:nil]; }
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self.tableView reloadData]; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return 3+AMExtraGroups().count; }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3].count-1; return section==0 ? 3 : section==1 ? (NSInteger)AMHideTitles().count : 1; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3].count-1; return section==0 ? 3 : section==1 ? (NSInteger)AMHideTitles().count : 2; }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { if (section>=3) return AMExtraGroups()[section-3][0]; return section==0 ? @"清理" : section==1 ? @"隐藏设置项" : @"调试"; }
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
     if (section==0) return @"仅处理明确的广告、领券推广和可选版本更新。保留登录、支付与安全提示。";
     if (section==1) return @"开启后隐藏高德设置首页的对应项目。关闭可恢复。仅改变入口显示，原功能和数据不变。";
     if (section>=3) return section==3 ? @"仅隐藏入口。关闭开关可恢复，部分页面需重新进入。" : nil;
     NSString *build=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。FLEX 仅本次运行有效，请避开账户和支付页面。",
+    return [NSString stringWithFormat:@"高德 %@（%@）\n已挂载接口：开屏 %d/3 · 推广组件 %@ · 设置入口 %@\n挂载不代表已拦截。采集器独立运行。点选后可选上级，点浏览继续滑动。最多 60 条，关闭即丢弃。导出含局部截图和文字，请避开敏感页面，分享前检查。",
         AMDebugVersion(),build,(int)AMSplashPresenterInstalled+(int)AMImageSplashReady+(int)AMVideoSplashReady,
         AMWidgetReady ? @"已挂载" : @"未挂载",(AMTAReady || AMLTMReady) ? @"已挂载" : @"双指长按备用"];
 }
@@ -198,6 +198,16 @@ static void AMExtraRefresh(void);
         cell.accessoryView=control;
         return cell;
     }
+    if (path.section==2 && path.row==1) {
+        UISwitch *control=[UISwitch new];
+        control.on=AMCaptureActive!=nil;
+        control.accessibilityLabel=@"控件采集器";
+        cell.textLabel.text=control.accessibilityLabel;
+        cell.selectionStyle=UITableViewCellSelectionStyleNone;
+        [control addTarget:self action:@selector(am_capture:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView=control;
+        return cell;
+    }
     NSInteger index=path.section==2 ? 3 : path.section==1 ? 4+path.row : path.row;
     cell.textLabel.text=index>=4 ? AMHideTitles()[index-4] : @[@"全局去广告",@"屏蔽优惠券弹窗",@"屏蔽更新提示",@"FLEX 调试器"][index];
     cell.selectionStyle=UITableViewCellSelectionStyleNone;
@@ -209,6 +219,11 @@ static void AMExtraRefresh(void);
     [toggle addTarget:self action:@selector(am_toggle:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView=toggle;
     return cell;
+}
+- (void)am_capture:(UISwitch *)sender {
+    if (!sender.on) { [AMCaptureActive stop]; return; }
+    UIWindow *window=self.view.window;
+    [self dismissViewControllerAnimated:YES completion:^{ [[AMCaptureSession new] start:window]; }];
 }
 - (void)am_toggle:(UISwitch *)sender {
     if (sender.tag>=300) { AMSet(AMExtraKey(sender.tag),sender.on); AMExtraRefresh(); return; }

@@ -2317,6 +2317,7 @@ static void AMBeginTargetProbe(UIWindow *window, BOOL debugMode) { AMBeginProbe(
 static void AMBeginBatchProbe(UIWindow *window) { AMBeginProbe(window, YES, YES, nil); }
 static void AMBeginCategoryProbe(UIWindow *window, NSString *group) { AMBeginProbe(window, YES, YES, group); }
 
+#import "Sources/AMCollector.h"
 #import "Sources/AMFocusedPanel.h"
 static void AMFindSettingsCard(UIView *root);
 static void AMPresentSettings(UIWindow *window) {
