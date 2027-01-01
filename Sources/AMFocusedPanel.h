@@ -116,7 +116,7 @@ static NSString *AMHideKey(NSUInteger index) {
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (self.am_noticeShown || self.presentedViewController || !self.view.window) return;
+    if (self.am_noticeShown || AMGet(@"noticeAcknowledged",NO) || self.presentedViewController || !self.view.window) return;
     self.tableView.userInteractionEnabled=NO;
     self.navigationItem.rightBarButtonItem.enabled=NO;
 
@@ -127,6 +127,7 @@ static NSString *AMHideKey(NSUInteger index) {
     __weak AMFocusedPanel *weakSelf=self;
     UIAlertAction *confirm=[UIAlertAction actionWithTitle:@"我知道了" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         AMFocusedPanel *panel=weakSelf;
+        AMSet(@"noticeAcknowledged",YES);
         panel.am_noticeShown=YES;
         panel.tableView.userInteractionEnabled=YES;
         panel.navigationItem.rightBarButtonItem.enabled=YES;
