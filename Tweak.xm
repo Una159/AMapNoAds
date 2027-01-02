@@ -2799,6 +2799,58 @@ static NSString *AMRowString(UIView *v) {
     }
     return AMText(s) ?: AMText(v.accessibilityLabel);
 }
+// Identify the navigation card from its own subtree, independent of account rows.
+static NSHashTable<UIView *> *AMNavCards, *AMNavSuppressed;
+static char AMNavPending;
+static BOOL AMNavShape(UIView *v) {
+    CGFloat width=v.window.bounds.size.width;
+    CGSize z=v.bounds.size;
+    return width>=280 && z.height>=135 && z.height<=295 &&
+        z.width>=width*.87 && z.width<=width+1 &&
+        [NSStringFromClass(v.class) hasPrefix:@"AJX"] && ![v isKindOfClass:UIScrollView.class];
+}
+static BOOL AMNavSignature(UIView *card) {
+    if (!AMNavShape(card)) return NO;
+    BOOL lane=NO,limit=NO,heading=NO,voice=NO,car=NO;
+    NSMutableArray<UIView *> *q=[NSMutableArray arrayWithObject:card];
+    for (NSUInteger i=0;i<q.count && i<128;i++) {
+        UIView *v=q[i];
+        if ([v isKindOfClass:AMInlineSettingsRow.class] ||
+            [v.accessibilityIdentifier isEqualToString:@"AMPluginEntry"]) return NO;
+        NSString *t=AMRowString(v);
+        if ([t isEqualToString:@"账号与安全"] || [t isEqualToString:@"地点与足迹"]) return NO;
+        lane |= [t isEqualToString:@"车道级导航"];
+        limit |= [t isEqualToString:@"避开限行"];
+        heading |= [t isEqualToString:@"导航"] || [t isEqualToString:@"全部导航设置"];
+        voice |= [t isEqualToString:@"语音包"];
+        car |= [t isEqualToString:@"车标"] || [t isEqualToString:@"3D车标"] || [t isEqualToString:@"皮肤"];
+        for (UIView *child in v.subviews) {
+            if (q.count>=128) break;
+            [q addObject:child];
+        }
+    }
+    return lane && limit && (heading || (voice && car));
+}
+static void AMApplyNavCard(UIView *card) {
+    if (!card.window || !AMNavSignature(card)) return;
+    if (!AMNavCards) AMNavCards=[NSHashTable weakObjectsHashTable];
+    [AMNavCards addObject:card];
+    if (!AMGet(AMHideKey(AMNavigationSection),NO) || card.hidden) return;
+    if (!AMNavSuppressed) AMNavSuppressed=[NSHashTable weakObjectsHashTable];
+    [AMNavSuppressed addObject:card];
+    card.hidden=YES;
+}
+static void AMQueueNavCard(UIView *card) {
+    if (!AMNavShape(card) || objc_getAssociatedObject(card,&AMNavPending)) return;
+    objc_setAssociatedObject(card,&AMNavPending,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakCard=card;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        UIView *v=weakCard;
+        if (!v) return;
+        objc_setAssociatedObject(v,&AMNavPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        AMApplyNavCard(v);
+    });
+}
 // AJX can replay the original layout after the first inline mount.
 static BOOL AMReconcileSettingsRow(UIScrollView *list) {
     for (UIView *entry in AMMountedEntries.allObjects) {
@@ -2844,7 +2896,11 @@ static BOOL AMReconcileSettingsRow(UIScrollView *list) {
 }
 static void AMResolveList(UIScrollView *list) {
     if (!list.window || list.hidden || list.bounds.size.width<280 || list.bounds.size.height<240) return;
-    if (AMReconcileSettingsRow(list)) return;
+    if (AMReconcileSettingsRow(list)) {
+        for (UIView *card in AMNavCards.allObjects)
+            if (!card.hidden && [card isDescendantOfView:list]) AMQueueNavCard(card);
+        return;
+    }
     NSHashTable<UIView *> *prior=objc_getAssociatedObject(list,&AMSettingsHidden);
     for (UIView *v in prior) if ([v isDescendantOfView:list]) v.hidden=NO;
     [prior removeAllObjects];
@@ -2939,8 +2995,9 @@ static void AMResolveList(UIScrollView *list) {
         (rows[@6] && rows[@10] && rows[@11]));
     // A shortened settings page can contain only navigation and account.
     BOOL shortList=rows[@1] && ((lane && restriction) || (rows[@0] && (lane || restriction)));
-    BOOL navOnly=!rows[@1] && !hasTail && lane && restriction && navLink && navCard &&
-        [AMSettingsLists containsObject:list];
+    BOOL navOnly=!rows[@1] && !hasTail && lane && restriction && navCard &&
+        (AMNavSignature(navCard) || (navLink && [AMSettingsLists containsObject:list]));
+    if (navCard) AMQueueNavCard(navCard);
     if (!settingsList && !shortList && !navOnly) return;
     if (oldButton.superview==list && oldButton.tag==73142) {
         UIEdgeInsets inset=list.contentInset;
@@ -3070,6 +3127,14 @@ static void AMFindSettingsCard(UIView *root) {
 - (void)layoutSubviews {
     %orig;
     AMFeedLabelLayout((UIView *)self);
+    UIView *label=(UIView *)self;
+    if (label.bounds.size.height<=48 && label.bounds.size.width>=52 && label.window &&
+        [AMRowString(label) isEqualToString:@"车道级导航"]) {
+        for (UIView *p=label.superview;p && p!=label.window;p=p.superview) {
+            if (p.bounds.size.height>295 || [p isKindOfClass:UIScrollView.class]) break;
+            if (AMNavShape(p)) AMQueueNavCard(p);
+        }
+    }
 }
 %end
 %end
@@ -3103,6 +3168,11 @@ static void AMFindSettingsCard(UIView *root) {
 
 %group AM_InlineAJX
 %hook AJXContainerView
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    if (!hidden && AMNavCards && [AMNavCards containsObject:(UIView *)self] &&
+        AMGet(AMHideKey(AMNavigationSection),NO)) AMQueueNavCard((UIView *)self);
+}
 - (void)didMoveToWindow {
     %orig;
     AMExtraAttached((UIView *)self);
@@ -3112,7 +3182,7 @@ static void AMFindSettingsCard(UIView *root) {
     if (card.bounds.size.height>=100 && card.bounds.size.height<=300 &&
         fabs(card.bounds.size.width-card.window.bounds.size.width+16)<6) {
         for (UIScrollView *list in AMSettingsLists.allObjects)
-            if ([card isDescendantOfView:list]) { AMQueueSettingsList(list); break; }
+            if ([card isDescendantOfView:list]) { AMQueueSettingsList(list); AMQueueNavCard(card); break; }
     }
     // Only an inset account card can anchor the settings list.
     if (!CGRectIsEmpty(card.bounds) && (fabs(card.bounds.size.height-52)>3 ||
@@ -3128,6 +3198,13 @@ static void AMFindSettingsCard(UIView *root) {
 }
 - (void)willMoveToSuperview:(UIView *)parent {
     UIView *card=(UIView *)self;
+    if (!parent && [AMNavCards containsObject:card]) {
+        [AMNavCards removeObject:card];
+        if ([AMNavSuppressed containsObject:card]) {
+            [AMNavSuppressed removeObject:card];
+            card.hidden=NO;
+        }
+    }
     if (!parent && card.bounds.size.width>=300 && card.bounds.size.height>=46 && card.bounds.size.height<=62) {
         for (UIView *v in card.superview.subviews) {
             if ([v isKindOfClass:AMInlineSettingsRow.class] && ((AMInlineSettingsRow *)v).accountCard==card)
@@ -3293,6 +3370,12 @@ static void AMInstallLiveHooks(void) {
     if (!AMHostMatches()) return;
     [NSNotificationCenter.defaultCenter addObserverForName:@"AMSettingsVisibilityChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (!AMGet(AMHideKey(AMNavigationSection),NO)) {
+                for (UIView *card in AMNavSuppressed.allObjects) card.hidden=NO;
+                [AMNavSuppressed removeAllObjects];
+            } else {
+                for (UIView *card in AMNavCards.allObjects) AMQueueNavCard(card);
+            }
             for (UIScrollView *list in AMSettingsLists.allObjects) AMQueueSettingsList(list);
         });
     }];
