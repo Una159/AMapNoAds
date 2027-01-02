@@ -258,6 +258,16 @@ static void AMFeedLabelLayout(UIView *label) {
     }
 }
 
+static char AMLayoutParentKey;
+static id AMLayoutParentIdentity(UIView *parent) {
+    if (!parent) return nil;
+    id token=objc_getAssociatedObject(parent,&AMLayoutParentKey);
+    if (!token) {
+        token=[NSObject new];
+        objc_setAssociatedObject(parent,&AMLayoutParentKey,token,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return token;
+}
 static BOOL AMExtraOwned(NSMapTable *state,UIView *v) {
     return [[(NSArray *)[state objectForKey:v] firstObject] boolValue];
 }
@@ -505,13 +515,18 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     }
     BOOL changed=NO;
     for (UIView *v in state.keyEnumerator) {
+        NSArray *saved=[state objectForKey:v];
         if (AMExtraOwned(state,v) && ![hide containsObject:v]) { changed=YES; break; }
+        if (saved.count==5 && (saved[3]!=AMLayoutParentIdentity(v.superview) ||
+            !CGSizeEqualToSize([saved[4] CGSizeValue],v.superview.bounds.size) ||
+            (!CGRectEqualToRect(v.frame,[saved[1] CGRectValue]) &&
+             !CGRectEqualToRect(v.frame,[saved[2] CGRectValue])))) { changed=YES; break; }
     }
     for (UIView *v in hide) if (!AMExtraOwned(state,v) || !v.hidden) { changed=YES; break; }
     if (!changed) {
         for (UIView *v in state.keyEnumerator) {
             NSArray *s=[state objectForKey:v];
-            if (s.count==3 && CGRectEqualToRect(v.frame,[s[1] CGRectValue])) v.frame=[s[2] CGRectValue];
+            if (s.count==5 && CGRectEqualToRect(v.frame,[s[1] CGRectValue])) v.frame=[s[2] CGRectValue];
         }
         return;
     }
@@ -519,7 +534,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
         NSArray *s=[state objectForKey:v];
         if ([s[0] boolValue]) {
             if (![hide containsObject:v] && ![AMLiveHidden containsObject:v]) v.hidden=NO;
-        } else if (CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
+        } else if (s.count==5 && s[3]==AMLayoutParentIdentity(v.superview) && CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
     }
     [state removeAllObjects];
     NSMutableSet<UIView *> *parents=[NSMutableSet set];
@@ -567,7 +582,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
             if (vertical) f.origin.y-=offset;
             else f.origin.x=(slot++ +0.5)*p.bounds.size.width/visible-f.size.width/2;
             if (CGRectEqualToRect(f,v.frame)) continue;
-            [state setObject:@[@NO,[NSValue valueWithCGRect:v.frame],[NSValue valueWithCGRect:f]] forKey:v];
+            [state setObject:@[@NO,[NSValue valueWithCGRect:v.frame],[NSValue valueWithCGRect:f],AMLayoutParentIdentity(p),[NSValue valueWithCGSize:p.bounds.size]] forKey:v];
             v.frame=f;
         }
     }
