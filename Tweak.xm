@@ -3102,6 +3102,20 @@ static void AMFindSettingsCard(UIView *root) {
 
 %group AM_ExtraTabs
 %hook WINTabBar
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit=%orig;
+    UIView *bar=(UIView *)self;
+    UIWindow *win=bar.window;
+    if (!hit || !win || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return hit;
+    CGPoint pos=[bar convertPoint:point toView:win];
+    CGFloat width=win.bounds.size.width;
+    if (width<=0 || pos.y<win.bounds.size.height-145 || pos.x<width*.2 || pos.x>=width*.8) return hit;
+    for (UIView *item in AMMovedTabs.allObjects)
+        if (!item.hidden && [item isDescendantOfView:bar] && CGRectContainsPoint(AMRect(item,win),pos))
+            return [item hitTest:[item convertPoint:point fromView:bar] withEvent:event];
+    NSUInteger slot=(NSUInteger)(pos.x*5/width);
+    return [AMExtraEnabled containsIndex:300+slot] ? nil : hit;
+}
 - (void)layoutSubviews {
     %orig;
     AMLiveBar((UIView *)self);
@@ -3170,6 +3184,8 @@ static void AMFindSettingsCard(UIView *root) {
 %hook AJXContainerView
 - (void)setHidden:(BOOL)hidden {
     %orig;
+    if (!hidden && AMLiveAds && [AMFeedCards containsObject:(UIView *)self])
+        AMFeedQueue((UIView *)self);
     if (!hidden && AMNavCards && [AMNavCards containsObject:(UIView *)self] &&
         AMGet(AMHideKey(AMNavigationSection),NO)) AMQueueNavCard((UIView *)self);
 }
