@@ -3169,13 +3169,36 @@ static void AMFindSettingsCard(UIView *root) {
     UIView *hit=%orig;
     UIView *bar=(UIView *)self;
     UIWindow *win=bar.window;
-    if (!hit || !win || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return hit;
+    if (!win || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return hit;
     CGPoint pos=[bar convertPoint:point toView:win];
     CGFloat width=win.bounds.size.width;
-    if (width<=0 || pos.y<win.bounds.size.height-145 || pos.x<width*.2 || pos.x>=width*.8) return hit;
-    for (UIView *item in AMMovedTabs.allObjects)
-        if (!item.hidden && [item isDescendantOfView:bar] && CGRectContainsPoint(AMRect(item,win),pos))
-            return [item hitTest:[item convertPoint:point fromView:bar] withEvent:event];
+    if (width<=0 || pos.y<win.bounds.size.height-145 || !CGRectContainsPoint(bar.bounds,point)) return hit;
+    BOOL compact=NO;
+    UIView *target=nil;
+    for (UIView *item in AMMovedTabs.allObjects) {
+        if (item.hidden || item.alpha<.01 || ![item isDescendantOfView:bar]) continue;
+        NSArray *placement=objc_getAssociatedObject(item,&AMTabPlacement);
+        if (!placement || fabs(item.center.x-[placement[1] doubleValue])>.5 ||
+            fabs(width-[placement[2] doubleValue])>.5) continue;
+        compact=YES;
+        if (!CGRectContainsPoint(AMRect(item,win),pos)) continue;
+        if (hit && [hit isDescendantOfView:item]) return hit;
+        UIView *candidate=[item hitTest:[item convertPoint:point fromView:bar] withEvent:event];
+        if (candidate && (!target || [candidate isKindOfClass:UIControl.class])) target=candidate;
+    }
+    if (target) return target;
+    if (compact) {
+        // An unchanged center item may have no placement record.
+        for (UIView *v=hit;v && v!=bar;v=v.superview) {
+            if (!AMExtraItem(v) && ![NSStringFromClass(v.class) hasSuffix:@"TabBarButton"]) continue;
+            if (v.hidden || !CGRectContainsPoint(AMRect(v,win),pos)) return nil;
+            NSInteger original=lround(AMTabOriginalX(v,win)*5/width-.5);
+            if (original>=1 && original<=3 && [AMExtraEnabled containsIndex:300+original]) return nil;
+            return hit;
+        }
+        return nil;
+    }
+    if (pos.x<width*.2 || pos.x>=width*.8) return hit;
     NSUInteger slot=(NSUInteger)(pos.x*5/width);
     return [AMExtraEnabled containsIndex:300+slot] ? nil : hit;
 }
