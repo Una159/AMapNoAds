@@ -142,15 +142,19 @@ static void AMLiveOrb(UIView *widget) {
     AMLiveTrack(widget);
     AMNativeSet(widget,[AMExtraEnabled containsIndex:300] && AMConfirmedRankOrb(widget,widget.window));
 }
+static void AMExtraQueue(UIWindow *win);
+static char AMFeedLastText;
 static BOOL AMFeedBadge(NSString *text) {
-    return [text isEqualToString:@"广告"] || [text isEqualToString:@"商业推广"] ||
+    if (!text.length || text.length>16 || ![text containsString:@"广"]) return NO;
+    text=[[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
+    return [text isEqualToString:@"广告"] || [text isEqualToString:@"赞助推广"] || [text isEqualToString:@"付费推广"] || [text isEqualToString:@"商业推广"] ||
            [text isEqualToString:@"赞助广告"] || [text isEqualToString:@"广告推广"];
 }
 static void AMFeedInspect(UIView *card) {
     if (!card.window || !AMLiveAds) return;
     BOOL found=NO, blocked=NO;
     NSMutableArray<UIView *> *nodes=[NSMutableArray arrayWithObject:card];
-    for (NSUInteger i=0;i<nodes.count && i<64;i++) {
+    for (NSUInteger i=0;i<nodes.count && i<128;i++) {
         UIView *v=nodes[i];
         if (v!=card && (v.hidden || v.alpha<0.01)) continue;
         if (v!=card && [v isKindOfClass:UIScrollView.class]) continue;
@@ -161,7 +165,7 @@ static void AMFeedInspect(UIView *card) {
             if (AMFeedBadge(t)) found=YES;
             if (t.length && t.length<=80 && AMFocusedProtected(t)) { blocked=YES; break; }
         }
-        if (nodes.count+v.subviews.count>64) { blocked=YES; break; }
+        if (nodes.count+v.subviews.count>128) { blocked=YES; break; }
         [nodes addObjectsFromArray:v.subviews];
     }
     AMLiveSet(card,found && !blocked);
@@ -170,7 +174,7 @@ static void AMFeedQueue(UIView *card) {
     if (!AMLiveAds || !card.window || objc_getAssociatedObject(card,&AMLivePending)) return;
     CGSize z=card.bounds.size;
     CGFloat w=card.window.bounds.size.width;
-    if (z.width<w*.30 || z.width>w+2 || z.height<58 || z.height>420) {
+    if (z.width<w*.30 || z.width>w+2 || z.height<58 || z.height>560) {
         AMLiveSet(card,NO); return;
     }
     if (!AMFeedCards) AMFeedCards=[NSHashTable weakObjectsHashTable];
@@ -188,16 +192,35 @@ static void AMFeedQueue(UIView *card) {
     });
 }
 static void AMFeedFirstLayout(UIView *card) {
-    if (!card.window || CGRectIsEmpty(card.bounds) || objc_getAssociatedObject(card,&AMFeedChecked)) return;
-    objc_setAssociatedObject(card,&AMFeedChecked,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!card.window || CGRectIsEmpty(card.bounds)) return;
+    NSNumber *stamp=objc_getAssociatedObject(card,&AMFeedChecked);
+    CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+    if (stamp && now-stamp.doubleValue<0.35) return;
+    NSNumber *ticket=@(now);
+    objc_setAssociatedObject(card,&AMFeedChecked,ticket,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AMFeedQueue(card);
+    if (stamp) return;
+    __weak UIView *weakCard=card;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,300*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        UIView *v=weakCard;
+        if (v && objc_getAssociatedObject(v,&AMFeedChecked)==ticket) AMFeedQueue(v);
+    });
 }
 static void AMFeedLabelLayout(UIView *label) {
-    if (!AMLiveAds || !label.window) return;
-    BOOL badge=AMFeedBadge(AMRowString(label));
+    if (!label.window || (!AMLiveAds && !AMExtraEnabled.count)) return;
+    NSString *value=AMRowString(label);
+    BOOL badge=AMFeedBadge(value);
+    if (!badge && AMExtraEnabled.count && value.length && value.length<90 &&
+        ![value isEqual:objc_getAssociatedObject(label,&AMFeedLastText)]) {
+        objc_setAssociatedObject(label,&AMFeedLastText,value,OBJC_ASSOCIATION_COPY_NONATOMIC);
+        for (NSString *key in @[@"年度出行报告",@"全景地图",@"抢先用",@"猜你喜欢",@"编辑资料",@"待评价",@"里程活动",@"签到得里程",@"限时秒杀",@"里程抽奖",@"赠送好友",@"你要去哪",@"帮人叫车",@"达人任务",@"天天领现金",@"活动专区",@"出行优惠套餐"]) {
+            if ([value containsString:key]) { AMExtraQueue(label.window); break; }
+        }
+    }
+    if (!AMLiveAds) return;
     if (!badge && !AMLiveHidden.count) return;
     UIView *child=label;
-    for (NSUInteger i=0;i<12 && child.superview;i++) {
+    for (NSUInteger i=0;i<20 && child.superview;i++) {
         UIView *parent=child.superview;
         if ([AMLiveHidden containsObject:child] && ![AMNativeHidden containsObject:child]) { AMFeedQueue(child); return; }
         if ([parent isKindOfClass:UICollectionViewCell.class]) {
@@ -206,8 +229,18 @@ static void AMFeedLabelLayout(UIView *label) {
         if ([parent isKindOfClass:UITableViewCell.class]) {
             if (badge) AMFeedQueue(((UITableViewCell *)parent).contentView); return;
         }
+        // Inner AJX masonry tiles need not have a native reusable cell.
+        if (badge && AMExtraAJX(child) && ![child isKindOfClass:UIScrollView.class]) {
+            CGFloat w=label.window.bounds.size.width;
+            CGSize z=child.bounds.size;
+            if (z.width>=w*.31 && z.width<=w*.56 && z.height>=88 && z.height<=560 &&
+                (parent.bounds.size.width>z.width*1.35 || parent.bounds.size.height>z.height+48)) {
+                AMFeedQueue(child); return;
+            }
+        }
         if ([parent isKindOfClass:UIScrollView.class]) {
-            if (AMExtraAJX(child) && badge) AMFeedQueue(child);
+            if (AMExtraAJX(child) && badge && child.bounds.size.width>=label.window.bounds.size.width*.30 && child.bounds.size.height>=58 && child.bounds.size.height<=560) { AMFeedQueue(child); return; }
+            if (badge && parent.bounds.size.height<400) { child=parent; continue; }
             return;
         }
         child=parent;
@@ -273,9 +306,9 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
             }
         }
     }
-    BOOL ride=labels[@"你要去哪儿"] || labels[@"高德打车"] || (labels[@"顺风车"] && labels[@"企业用车"]) ||
+    BOOL ride=labels[@"会员专属里程活动"] || labels[@"打车轮播推广"] || labels[@"你要去哪儿"] || labels[@"高德打车"] || (labels[@"顺风车"] && labels[@"企业用车"]) ||
               (labels[@"帮人叫车"] && labels[@"接送机"]);
-    BOOL mine=(labels[@"待评价"] && (labels[@"钱包卡券"] || labels[@"借钱"])) ||
+    BOOL mine=labels[@"全景地图推广"] || (labels[@"待评价"] && (labels[@"钱包卡券"] || labels[@"借钱"])) ||
               labels[@"编辑资料"] || labels[@"年度出行报告"] || (labels[@"达人任务"] && labels[@"足迹"]);
     for (UIView *p in nodes) {
         if (p.window!=win || (p.hidden && !AMExtraOwned(state,p))) continue;
@@ -298,6 +331,49 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     }
     for (NSUInteger tag=AMExtraEnabled.firstIndex;tag!=NSNotFound;tag=[AMExtraEnabled indexGreaterThanIndex:tag]) {
         NSString *title=AMExtraGroups()[tag/100-3][tag%100+1];
+        if (tag==616) {
+            if (!mine) continue;
+            for (UIView *header in labels[title]) {
+                if (header.window!=win) continue;
+                UIView *row=nil;
+                for (UIView *p=header;p && p!=win;p=p.superview) {
+                    if ([p isKindOfClass:UIScrollView.class] || p.bounds.size.height>90) break;
+                    if (AMExtraAJX(p) && p.bounds.size.width>w*.72) row=p;
+                }
+                if (!row) continue;
+                UIView *group=row.superview;
+                if ([group isKindOfClass:UICollectionView.class]) {
+                    // Never hide a mixed profile list containing the account header.
+                    UICollectionView *grid=(UICollectionView *)group;
+                    if (grid.numberOfSections==1 && grid.bounds.size.width>w*.76 &&
+                        grid.bounds.size.height>110 && row.frame.origin.y<32 &&
+                        row.frame.origin.y>=0 && grid.bounds.size.height<h*.85) [hide addObject:grid];
+                    continue;
+                }
+                if (!AMExtraAJX(group) || [group isKindOfClass:UIScrollView.class]) continue;
+                CGFloat bottom=CGRectGetMaxY(row.frame);
+                for (UIView *item in group.subviews) {
+                    if (item==row || fabs(CGRectGetMinY(item.frame)-bottom)>32 ||
+                        item.bounds.size.width<w*.76 || item.bounds.size.height<100) continue;
+                    if (![item isKindOfClass:UICollectionView.class] &&
+                        ![NSStringFromClass(item.class) containsString:@"Waterfall"]) continue;
+                    [hide addObject:item]; [hide addObject:row];
+                }
+                // Dedicated feed wrapper with its title first and grid below.
+                if (row.frame.origin.y>=0 && row.frame.origin.y<24 && group.bounds.size.height>160 &&
+                    group.subviews.count>=2 && group.subviews.count<=4) {
+                    BOOL grid=NO, safe=YES;
+                    for (UIView *item in group.subviews) {
+                        if (item==row || item.bounds.size.height<6) continue;
+                        if (item.frame.origin.y<bottom-2 || item.bounds.size.width<w*.76 ||
+                            (!AMExtraAJX(item) && ![item isKindOfClass:UICollectionView.class])) safe=NO;
+                        if (item.bounds.size.height>=100) grid=YES;
+                    }
+                    if (safe && grid) [hide addObject:group];
+                }
+            }
+            continue;
+        }
         if (tag>=400 && tag<600 && !ride) continue;
         if (tag>=600 && !mine) continue;
         if ((tag==602 || tag==603) && labels[@"设置"].count && labels[@"足迹设置"].count) continue;
@@ -345,24 +421,25 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
                     case 500: minH=180; maxH=380; break;
                     case 501: minH=165; maxH=230; break;
                     case 502: minH=100; maxH=150; break;
-                    case 503: minH=270; maxH=350; break;
+                    case 503: minH=130; maxH=480; break;
                     case 506: minH=56; maxH=92; break;
-                    case 507: minH=80; maxH=119; break;
+                    case 507: minH=48; maxH=175; break;
                     case 600: minH=92; maxH=170; break;
                     case 601: minH=92; maxH=125; break;
-                    case 609: minH=78; maxH=145; break;
+                    case 609: minH=48; maxH=174; break;
                     case 610: minH=82; maxH=160; break;
                     case 611: minH=70; maxH=118; break;
+                    case 615: minH=44; maxH=210; break;
                     default: continue;
                 }
             }
             for (UIView *v=leaf;v && v!=win;v=v.superview) {
                 CGSize z=v.bounds.size;
                 if (z.height>maxH+1 || z.width>maxW+1) {
-                    if ((tag==611 && z.height<120) || (tag==507 && z.height<119)) continue;
+                    if ((tag==611 || tag==507 || tag==609 || tag==615) && z.height<=maxH+1) continue;
                     break;
                 }
-                if (z.width<minW || z.height<minH || (!AMExtraAJX(v) && !(tag==611 && [v isKindOfClass:UIScrollView.class])) || (v.hidden && !AMExtraOwned(state,v))) continue;
+                if (z.width<minW || z.height<minH || (!AMExtraAJX(v) && !((tag==611 || tag==507 || tag==609 || tag==615) && [v isKindOfClass:UIScrollView.class] && ((UIScrollView *)v).contentSize.height<=z.height+2)) || (v.hidden && !AMExtraOwned(state,v))) continue;
                 CGRect f=[v convertRect:v.bounds toView:win];
                 if ((tag==602 || tag==603) && v.superview.bounds.size.width>w*.57) continue;
                 if (tag==300 && (f.origin.x<w*.72 || f.origin.y>h*.52)) continue;
@@ -383,7 +460,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
                     }
                     if (!paired) continue;
                 }
-                if (tag==412 || tag==502 || tag==506 || tag==507 || tag==600 || tag==601 || (tag>=609 && tag<=611))
+                if (tag==615 || tag==412 || tag==502 || tag==506 || tag==507 || tag==600 || tag==601 || (tag>=609 && tag<=611))
                     v=AMExtraShell(v,maxH+16);
                 [hide addObject:v];
                 break;
@@ -402,7 +479,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
             BOOL keep=NO;
             for (UIView *b in p.subviews) {
                 if ([hide containsObject:b]) { covered+=b.bounds.size.width; continue; }
-                if (b.hidden || b.alpha<0.01 || b.bounds.size.height<9 || b.bounds.size.width<5) continue;
+                if ((b.hidden && !AMExtraOwned(state,b)) || b.alpha<0.01 || b.bounds.size.height<9 || b.bounds.size.width<5) continue;
                 keep=YES; break;
             }
             if (!keep && covered>=p.bounds.size.width*.66) { [hide addObject:p]; added=YES; }
@@ -449,7 +526,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
         for (UIView *v in p.subviews) {
             if ((v.hidden && ![hide containsObject:v]) || CGRectIsEmpty(v.frame)) continue;
             if (v.bounds.size.height<8 && !v.userInteractionEnabled) continue;
-            if (!AMExtraAJX(v) || !CGAffineTransformIsIdentity(v.transform)) { vertical=horizontal=NO; break; }
+            if ((!AMExtraAJX(v) && ![v isKindOfClass:UIScrollView.class]) || !CGAffineTransformIsIdentity(v.transform)) { vertical=horizontal=NO; break; }
             if (v.frame.size.width<p.bounds.size.width*.78) vertical=NO;
             if (v.frame.size.height<p.bounds.size.height*.72) horizontal=NO;
             [items addObject:v];
@@ -516,12 +593,14 @@ static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUIntege
             (size.width>win.bounds.size.width*.73 && size.height>=45 && size.height<=107 && (v.subviews.count>=5 || size.height>=97)))
             [candidates addObject:v];
         BOOL tabControl=([v isKindOfClass:UIControl.class] || AMExtraItem(v)) && v.bounds.size.height<=100 && CGRectGetMidY(AMRect(v,win))>win.bounds.size.height-130;
-        if (!AMExtraAJX(v) && ![v isKindOfClass:UILabel.class] && !tabControl) continue;
-        if (v.bounds.size.height>100 || (!tabControl && v.subviews.count && ![v isKindOfClass:UILabel.class] &&
+        if (!AMExtraAJX(v) && ![v isKindOfClass:UILabel.class] && ![v isKindOfClass:UIButton.class] && !tabControl) continue;
+        if (v.bounds.size.height>210 || (!tabControl && ![v isKindOfClass:UIButton.class] && v.subviews.count && ![v isKindOfClass:UILabel.class] &&
             ![NSStringFromClass(v.class) containsString:@"Label"])) continue;
         NSString *t=AMRowString(v);
         if (!t.length && [v isKindOfClass:UIButton.class]) t=((UIButton *)v).currentTitle;
-        if (!t.length || t.length>50) continue;
+        if (!t.length || t.length>96) continue;
+        if (AMLiveAds && t.length<=16 && [t containsString:@"广"] && AMFeedBadge(t)) AMFeedLabelLayout(v);
+        if ([t containsString:@"猜你喜欢"] && t.length<=12) t=@"猜你喜欢";
         if (t.length<=18 && [AMExtraEnabled containsIndex:302] &&
             ([t containsString:@"长按说话"] || [t isEqualToString:@"AI"] || [t isEqualToString:@"Ai"]))
             t=@"长按说话";
@@ -536,7 +615,7 @@ static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUIntege
             [t containsString:@"出行预备"] || [t containsString:@"出行预告"] || [t containsString:@"赠送好友"]) t=@"打车轮播推广";
         if ([t containsString:@"建议后排落座"] || [t isEqualToString:@"实名认证"]) t=@"地图左下提示条";
         if ([t hasPrefix:@"跟着"] && [t containsString:@"出发"]) t=@"个性化卡片";
-        if ([t isEqualToString:@"每日签到得里程"]) t=@"会员专属里程活动";
+        if ([t containsString:@"每日签到得里程"] || [t containsString:@"会员专属里程活动"]) t=@"会员专属里程活动";
         if ([t isEqualToString:@"天天领现金"]) t=@"活动推荐栏";
         if ([t isEqualToString:@"VIP客服"] || [t isEqualToString:@"免取消费"]) t=@"会员卡片";
         if (!labels[t]) labels[t]=[NSMutableArray array];
@@ -604,6 +683,7 @@ static void AMExtraAttached(UIView *card) {
     if (!win || win.windowLevel!=UIWindowLevelNormal || [NSStringFromClass(win.class) hasPrefix:@"FLEX"]) return;
     if (!AMExtraWindows) AMExtraWindows=[NSHashTable weakObjectsHashTable];
     if (![AMExtraWindows containsObject:win]) [AMExtraWindows addObject:win];
+    if (AMLiveAds && [AMLiveHidden containsObject:card] && ![AMNativeHidden containsObject:card]) AMFeedQueue(card);
     if (!AMExtraEnabled.count) return;
     CGSize z=card.bounds.size;
     if (!CGRectIsEmpty(card.bounds) && (z.width<30 || z.height<26)) return;
