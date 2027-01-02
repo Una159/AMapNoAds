@@ -2524,6 +2524,13 @@ static void AMResolveList(UIScrollView *list);
 static NSHashTable<UIScrollView *> *AMSettingsLists;
 static NSHashTable<UIView *> *AMMountedEntries;
 static BOOL AMMountSettingsCard(UIView *account);
+static NSHashTable<UIView *> *AMNavCards, *AMNavSuppressed;
+static void AMRestoreNavigationIfDisabled(void) {
+    if (!AMNavSuppressed.count || AMGet(AMHideKey(AMNavigationSection),NO)) return;
+    NSArray<UIView *> *owned=AMNavSuppressed.allObjects;
+    [AMNavSuppressed removeAllObjects];
+    for (UIView *card in owned) if (card.hidden) card.hidden=NO;
+}
 
 @implementation AMInlineSettingsRow
 - (void)setHighlighted:(BOOL)highlighted {
@@ -2534,6 +2541,7 @@ static BOOL AMMountSettingsCard(UIView *account);
 - (void)refreshVisibility:(NSNotification *)note {
     UIView *account=self.accountCard;
     [UIView performWithoutAnimation:^{
+        AMRestoreNavigationIfDisabled();
         [self removeFromSuperview];
         if (account.window && !AMMountSettingsCard(account) && self.list) AMResolveList(self.list);
     }];
@@ -2640,7 +2648,7 @@ static CGFloat AMCollapseSettings(AMInlineSettingsRow *row, UIView *card, NSInde
     return removed;
 }
 
-static NSHashTable<UIView *> *AMNavCards, *AMNavSuppressed;
+
 static BOOL AMMountSettingsCard(UIView *account) {
     UIView *host=account.superview;
     if (!host || [account isKindOfClass:AMInlineSettingsRow.class] || !account.window || account.hidden || account.alpha<0.01 ||
@@ -2783,7 +2791,7 @@ static BOOL AMMountSettingsCard(UIView *account) {
 }
 
 // Some AJX pages draw text in layers and add several wrappers per section.
-static char AMSettingsPending, AMSettingsHidden;
+static char AMSettingsPending, AMSettingsHidden, AMSettingsImmediate;
 
 static NSString *AMRowString(UIView *v) {
     NSString *s=nil;
@@ -2832,14 +2840,52 @@ static BOOL AMNavSignature(UIView *card) {
     }
     return lane && limit && (heading || (voice && car));
 }
+// An incomplete AJX section can have its frame before the switch labels arrive.
+static BOOL AMNavBesideAccount(UIView *card) {
+    if (!AMNavShape(card) || card.superview.subviews.count>48) return NO;
+    CGRect f=card.frame;
+    if (fabs(f.size.width-card.window.bounds.size.width+16)>5 ||
+        (fabs(f.size.height-198)>4 && fabs(f.size.height-217)>4)) return NO;
+    for (UIView *sibling in card.superview.subviews) {
+        CGRect a=sibling.frame;
+        CGFloat gap=CGRectGetMinY(a)-CGRectGetMaxY(f);
+        if (gap<3 || gap>16 || fabs(a.size.height-52)>3 ||
+            fabs(a.origin.x-f.origin.x)>3 || fabs(a.size.width-f.size.width)>4 ||
+            ![NSStringFromClass(sibling.class) hasPrefix:@"AJX"]) continue;
+        for (UIView *entry in AMMountedEntries.allObjects)
+            if (entry.superview==card.superview && ((AMInlineSettingsRow *)entry).accountCard==sibling) return YES;
+        if (!sibling.hidden && AMCardContains(sibling,[NSSet setWithObjects:@"账号与安全",@"帐号与安全",nil],NULL)) return YES;
+    }
+    return NO;
+}
 static void AMApplyNavCard(UIView *card) {
-    if (!card.window || !AMNavSignature(card)) return;
+    if (!card.window || (card.hidden && [AMNavSuppressed containsObject:card]) ||
+        (!AMNavSignature(card) && !AMNavBesideAccount(card))) return;
     if (!AMNavCards) AMNavCards=[NSHashTable weakObjectsHashTable];
     [AMNavCards addObject:card];
     if (!AMGet(AMHideKey(AMNavigationSection),NO) || card.hidden) return;
     if (!AMNavSuppressed) AMNavSuppressed=[NSHashTable weakObjectsHashTable];
     [AMNavSuppressed addObject:card];
     card.hidden=YES;
+}
+static void AMCheckNavAnchor(UIView *label) {
+    if (!label.window || label.bounds.size.height>64) return;
+    NSString *t=AMRowString(label);
+    BOOL account=[t isEqualToString:@"账号与安全"] || [t isEqualToString:@"帐号与安全"];
+    if (!account && ![t isEqualToString:@"车道级导航"] && ![t isEqualToString:@"避开限行"] &&
+        ![t isEqualToString:@"全部导航设置"]) return;
+    if (!AMGet(AMHideKey(AMNavigationSection),NO)) return;
+    for (UIView *p=label.superview;p && p!=label.window;p=p.superview) {
+        if ([p isKindOfClass:UIScrollView.class] || p.bounds.size.height>300) break;
+        if (account) {
+            if (fabs(p.bounds.size.height-52)>3 || fabs(p.bounds.size.width-label.window.bounds.size.width+16)>5 ||
+                p.superview.subviews.count>48) continue;
+            for (UIView *candidate in p.superview.subviews) {
+                CGFloat gap=p.frame.origin.y-CGRectGetMaxY(candidate.frame);
+                if (gap>=3 && gap<=16 && AMNavShape(candidate) && !candidate.hidden) AMApplyNavCard(candidate);
+            }
+        } else if (AMNavShape(p) && !p.hidden) AMApplyNavCard(p);
+    }
 }
 static void AMQueueNavCard(UIView *card) {
     if (!AMNavShape(card) || !AMGet(AMHideKey(AMNavigationSection),NO)) return;
@@ -3076,7 +3122,19 @@ static void AMResolveList(UIScrollView *list) {
 static void AMQueueSettingsList(UIView *source) {
     for (UIView *p=source;p;p=p.superview) {
         if (![p isKindOfClass:UIScrollView.class] || p.bounds.size.height<240) continue;
-        if (objc_getAssociatedObject(p,&AMSettingsPending)) return;
+        if (objc_getAssociatedObject(p,&AMSettingsPending)) {
+            // Coalesce late arrivals for one main-queue turn, not the whole retry window.
+            if (objc_getAssociatedObject(p,&AMSettingsImmediate)) return;
+            objc_setAssociatedObject(p,&AMSettingsImmediate,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            __weak UIScrollView *pendingList=(UIScrollView *)p;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIScrollView *list=pendingList;
+                if (!list) return;
+                objc_setAssociatedObject(list,&AMSettingsImmediate,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (list.window && !list.dragging && !list.decelerating && !list.tracking) AMResolveList(list);
+            });
+            return;
+        }
         objc_setAssociatedObject(p,&AMSettingsPending,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak UIScrollView *weakList=(UIScrollView *)p;
         for (NSNumber *delay in @[@0.0,@0.05,@0.55]) {
@@ -3143,17 +3201,25 @@ static void AMFindSettingsCard(UIView *root) {
 
 %group AM_LiveLabel
 %hook AJXLabel
+- (void)didMoveToWindow {
+    %orig;
+    AMCheckNavAnchor((UIView *)self);
+}
 - (void)layoutSubviews {
     %orig;
     AMFeedLabelLayout((UIView *)self);
     UIView *label=(UIView *)self;
-    if (!label.window || label.bounds.size.height>48 || label.bounds.size.width<48) return;
+    if (!label.window || label.bounds.size.height>64) return;
     NSString *navText=AMRowString(label);
+    if ([navText isEqualToString:@"账号与安全"] || [navText isEqualToString:@"帐号与安全"]) {
+        AMCheckNavAnchor(label);
+        return;
+    }
     if ([navText isEqualToString:@"车道级导航"] || [navText isEqualToString:@"避开限行"] ||
         [navText isEqualToString:@"全部导航设置"]) {
         for (UIView *p=label.superview;p && p!=label.window;p=p.superview) {
             if (p.bounds.size.height>295 || [p isKindOfClass:UIScrollView.class]) break;
-            if (AMNavShape(p)) AMQueueNavCard(p);
+            if (AMNavShape(p)) { AMQueueNavCard(p); if (p.hidden) break; }
         }
     }
 }
@@ -3190,7 +3256,13 @@ static void AMFindSettingsCard(UIView *root) {
 %group AM_InlineAJX
 %hook AJXContainerView
 - (void)setHidden:(BOOL)hidden {
-    %orig;
+    if (!hidden && [AMNavSuppressed containsObject:(UIView *)self] &&
+        AMGet(AMHideKey(AMNavigationSection),NO) && ((UIView *)self).window) {
+        UIView *card=(UIView *)self;
+        if (AMNavSignature(card) || AMNavBesideAccount(card)) hidden=YES;
+        else { [AMNavSuppressed removeObject:card]; [AMNavCards removeObject:card]; }
+    }
+    %orig(hidden);
     if (!hidden && AMLiveAds && [AMFeedCards containsObject:(UIView *)self])
         AMFeedQueue((UIView *)self);
     if (!hidden && AMNavCards && [AMNavCards containsObject:(UIView *)self] &&
@@ -3398,8 +3470,7 @@ static void AMInstallLiveHooks(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:@"AMSettingsVisibilityChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!AMGet(AMHideKey(AMNavigationSection),NO)) {
-                for (UIView *card in AMNavSuppressed.allObjects) card.hidden=NO;
-                [AMNavSuppressed removeAllObjects];
+                AMRestoreNavigationIfDisabled();
             } else {
                 for (UIView *card in AMNavCards.allObjects) AMQueueNavCard(card);
             }
