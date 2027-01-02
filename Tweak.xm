@@ -1056,11 +1056,10 @@ static BOOL AMAICompactHooks;
 static AMCompactTabState *AMCompactState(UIView *bar) {
     return bar ? objc_getAssociatedObject(bar, &AMCompactStateKey) : nil;
 }
+static BOOL AMCurrentTabDisabled(NSUInteger index);
 static NSIndexSet *AMRemovedTabIndices(void) {
     NSMutableIndexSet *indices = [NSMutableIndexSet indexSet];
-    if (AMFeatureEnabled(@"tabExplore")) [indices addIndex:1];
-    if (AMFeatureEnabled(@"aiVoice")) [indices addIndex:2];
-    if (AMFeatureEnabled(@"tabTaxi")) [indices addIndex:3];
+    for (NSUInteger i=1;i<=3;i++) if (AMCurrentTabDisabled(i)) [indices addIndex:i];
     return indices;
 }
 static BOOL AMCompactActive(UIView *bar) {
@@ -1071,7 +1070,7 @@ static BOOL AMCompactActive(UIView *bar) {
 }
 static UIView *AMConfirmedAITab(UIView *bar, UIWindow *window) {
     if (![NSStringFromClass(bar.class) isEqualToString:@"WINTabBar"] ||
-        ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"17.06.0"]) return nil;
+        !AMAICompactHooks) return nil;
     if (AMCompactActive(bar)) return AMCompactState(bar).middle;
     CGRect bounds = AMRect(bar, window);
     CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
@@ -1112,7 +1111,7 @@ static UIView *AMConfirmedAITab(UIView *bar, UIWindow *window) {
 // 保留宿主的原始五项索引；真实 UITabBar 只接收四项，系统负责玻璃底栏布局。
 static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
     if (!AMAICompactHooks || ![NSStringFromClass(bar.class) isEqualToString:@"WINTabBar"] ||
-        ![AMDebugVersion() isEqualToString:@"17.06.0"]) return;
+        !window) return;
     AMCompactTabState *state = AMCompactState(bar);
     if (state.updating) return;
     UITabBar *system = AMReadObject(bar, @"systemTabBar");
@@ -1130,6 +1129,8 @@ static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
                 for (NSUInteger i = 0; i < 5; i++) if (![full[i] isKindOfClass:UITabBarItem.class] || ((UITabBarItem *)full[i]).tag != 1000 + (NSInteger)i) valid = NO;
                 if (valid) restore = full;
             }
+            // Disable compact frame mapping before UIKit requests the restored layout.
+            state.visibleItems=@[];
             [state.systemBar setItems:restore animated:NO];
             if ([restore containsObject:selected]) state.systemBar.selectedItem = selected;
         }
@@ -1141,13 +1142,17 @@ static void AMSyncCompactTab(UIView *bar, UIWindow *window) {
     if (!enabled || !window.isKeyWindow || ![system isKindOfClass:UITabBar.class] ||
         system.superview != bar || ![full isKindOfClass:NSArray.class] ||
         ![native isKindOfClass:NSArray.class] || full.count != 5 || native.count != 5) return;
-    if (AMCompactActive(bar)) return;
+    if (AMCompactActive(bar)) {
+        [removed enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) { AMSuppressView(state.nativeItems[idx]); }];
+        return;
+    }
     if (![system.items isEqualToArray:full]) return;
     UIView *middle = state.middle ?: AMConfirmedAITab(bar, window);
+    if (!middle && [native[2] isKindOfClass:UIView.class] && AMBottomAI(native[2],window)) middle=native[2];
     if (!middle || native[2] != middle || middle.superview != bar) return;
     for (NSUInteger i = 0; i < 5; i++) {
         if (![full[i] isKindOfClass:UITabBarItem.class] || ((UITabBarItem *)full[i]).tag != 1000 + (NSInteger)i ||
-            ![native[i] isKindOfClass:UIView.class] || ((UIView *)native[i]).superview != bar) return;
+            ![native[i] isKindOfClass:UIView.class] || ![NSStringFromClass([native[i] class]) isEqualToString:@"WINTabBarItem"] || ((UIView *)native[i]).superview != bar) return;
     }
     UITabBarItem *selected = system.selectedItem;
     if (!selected || ![full containsObject:selected] || [removed containsIndex:[full indexOfObjectIdenticalTo:selected]]) return;
@@ -3149,6 +3154,31 @@ static void AMQueueSettingsList(UIView *source) {
     }
 }
 
+static char AMSettingsFirstLayout;
+static void AMSettingsBeforeDisplay(UIViewController *controller) {
+    UIView *root=controller.viewIfLoaded;
+    if (!root.window) return;
+    NSUInteger pass=[objc_getAssociatedObject(root,&AMSettingsFirstLayout) unsignedIntegerValue];
+    if (pass>=3) return;
+    objc_setAssociatedObject(root,&AMSettingsFirstLayout,@(pass+1),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableArray<UIView *> *q=[NSMutableArray arrayWithObject:root];
+    for (NSUInteger i=0;i<q.count && i<240;i++) {
+        UIView *v=q[i];
+        if (v.hidden || v.alpha<.01) continue;
+        if (AMNavShape(v) && AMGet(AMHideKey(AMNavigationSection),NO)) AMApplyNavCard(v);
+        if ([v isKindOfClass:UIScrollView.class] && ![v isKindOfClass:UITableView.class] &&
+            ![v isKindOfClass:UICollectionView.class] && v.bounds.size.height>=240 &&
+            v.bounds.size.width>=root.bounds.size.width*.85) {
+            UIScrollView *list=(UIScrollView *)v;
+            if (!list.tracking && !list.decelerating) AMResolveList(list);
+            if ([AMSettingsLists containsObject:list]) {
+                objc_setAssociatedObject(root,&AMSettingsFirstLayout,@3,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                return;
+            }
+        }
+        if (q.count+v.subviews.count<=320) [q addObjectsFromArray:v.subviews];
+    }
+}
 static void AMFindSettingsCard(UIView *root) {
     if (!root.window) return;
     NSMutableArray<UIView *> *queue=[NSMutableArray arrayWithObject:root];
@@ -3170,12 +3200,35 @@ static UIView *AMTabGapTarget(UIView *bar) {
     UIView *gap=objc_getAssociatedObject(bar,&AMTabGapKey);
     return gap.superview==bar ? gap : nil;
 }
+%group AM_AICompactLayout
+%hook WINTabBar
+- (id)amap_resolvedButtonFramesForCount:(NSInteger)count {
+    if (count == 5 && AMCompactActive((UIView *)self)) return %orig((NSInteger)AMCompactState((UIView *)self).visibleItems.count);
+    return %orig;
+}
+- (CGRect)amapItemFrameAtIndex:(NSInteger)index totalCount:(NSInteger)count buttonFrames:(id)frames platter:(CGRect)platter {
+    if (count == 5 && index >= 0 && index < 5 && AMCompactActive((UIView *)self)) {
+        AMCompactTabState *state = AMCompactState((UIView *)self);
+        if ([state.removedIndices containsIndex:(NSUInteger)index]) return CGRectZero;
+        NSInteger mapped = index - (NSInteger)[state.removedIndices countOfIndexesInRange:NSMakeRange(0, (NSUInteger)index)];
+        NSInteger visibleCount = (NSInteger)state.visibleItems.count;
+        id usable = [frames isKindOfClass:NSArray.class] && [frames count] == (NSUInteger)visibleCount ? frames : nil;
+        return %orig(mapped, visibleCount, usable, platter);
+    }
+    return %orig;
+}
+%end
+%end
+static BOOL AMCurrentTabDisabled(NSUInteger index) {
+    return [AMExtraEnabled containsIndex:300+index];
+}
 %group AM_ExtraTabs
 %hook WINTabBar
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit=%orig;
     UIView *bar=(UIView *)self;
     UIWindow *win=bar.window;
+    if (AMCompactActive(bar) || AMCompactState(bar).updating) return hit;
     if (!hit || !win || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return hit;
     CGPoint pos=[bar convertPoint:point toView:win];
     CGFloat width=win.bounds.size.width;
@@ -3214,7 +3267,7 @@ static UIView *AMTabGapTarget(UIView *bar) {
     UIView *bar=(UIView *)self;
     AMLiveBar(bar);
     UIControl *gap=objc_getAssociatedObject(bar,&AMTabGapKey);
-    if (![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) {
+    if (AMCompactActive(bar) || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) {
         if (gap) {
             [gap removeFromSuperview];
             objc_setAssociatedObject(bar,&AMTabGapKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3248,6 +3301,7 @@ static UIView *AMTabGapTarget(UIView *bar) {
 - (void)didMoveToWindow {
     %orig;
     AMCheckNavAnchor((UIView *)self);
+    if (AMLiveAds) AMFeedLabelLayout((UIView *)self);
 }
 - (void)layoutSubviews {
     %orig;
@@ -3418,7 +3472,12 @@ static void AMOpenSettings(UIViewController *controller) {
 %hook TASettingViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    objc_setAssociatedObject(((UIViewController *)self).viewIfLoaded,&AMSettingsFirstLayout,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AMInstallSettingsButton(self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    AMSettingsBeforeDisplay((UIViewController *)self);
 }
 %new
 - (void)am_openSettings {
@@ -3431,7 +3490,12 @@ static void AMOpenSettings(UIViewController *controller) {
 %hook LTMSettingViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    objc_setAssociatedObject(((UIViewController *)self).viewIfLoaded,&AMSettingsFirstLayout,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AMInstallSettingsButton(self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    AMSettingsBeforeDisplay((UIViewController *)self);
 }
 %new
 - (void)am_openSettings {
@@ -3459,6 +3523,10 @@ static void AMInstallSplashHooks(void) {
     AMSplashViewInstalled=AMImageSplashReady || AMVideoSplashReady;
 }
 
+static BOOL AMExactMethodEncoding(Class cls, SEL sel, const char *encoding) {
+    Method method = class_getInstanceMethod(cls, sel);
+    return method && method_getTypeEncoding(method) && strcmp(method_getTypeEncoding(method), encoding) == 0;
+}
 static void AMInstallLiveHooks(void) {
     AMInstallSplashHooks();
     // Storefront versions omit the leading zero used by some device builds.
@@ -3479,6 +3547,15 @@ static void AMInstallLiveHooks(void) {
     if (!labelReady && [labelClass isSubclassOfClass:UIView.class] && AMMethodMatches(labelClass,@selector(layoutSubviews),'v',0)) {
         labelReady=YES;
         %init(AM_LiveLabel);
+    }
+    Class barClass=NSClassFromString(@"WINTabBar");
+    if (supported && [barClass isSubclassOfClass:UIView.class]) {
+        if (!AMAICompactHooks &&
+            AMExactMethodEncoding(barClass, @selector(amap_resolvedButtonFramesForCount:), "@24@0:8q16") &&
+            AMExactMethodEncoding(barClass, @selector(amapItemFrameAtIndex:totalCount:buttonFrames:platter:), "{CGRect={CGPoint=dd}{CGSize=dd}}72@0:8q16q24@32{CGRect={CGPoint=dd}{CGSize=dd}}40")) {
+            %init(AM_AICompactLayout);
+            AMAICompactHooks = YES;
+        }
     }
     static BOOL tabReady=NO;
     Class tabClass=NSClassFromString(@"WINTabBar");
