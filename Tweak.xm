@@ -3163,13 +3163,20 @@ static void AMFindSettingsCard(UIView *root) {
 
 #import "Sources/AMExtraVisibility.h"
 
+// Only route rejected hits to this inert target. Never cover visible buttons or
+// claim a point the original bar would have passed through.
+static char AMTabGapKey;
+static UIView *AMTabGapTarget(UIView *bar) {
+    UIView *gap=objc_getAssociatedObject(bar,&AMTabGapKey);
+    return gap.superview==bar ? gap : nil;
+}
 %group AM_ExtraTabs
 %hook WINTabBar
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit=%orig;
     UIView *bar=(UIView *)self;
     UIWindow *win=bar.window;
-    if (!win || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return hit;
+    if (!hit || !win || ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return hit;
     CGPoint pos=[bar convertPoint:point toView:win];
     CGFloat width=win.bounds.size.width;
     if (width<=0 || pos.y<win.bounds.size.height-145 || !CGRectContainsPoint(bar.bounds,point)) return hit;
@@ -3191,20 +3198,34 @@ static void AMFindSettingsCard(UIView *root) {
         // An unchanged center item may have no placement record.
         for (UIView *v=hit;v && v!=bar;v=v.superview) {
             if (!AMExtraItem(v) && ![NSStringFromClass(v.class) hasSuffix:@"TabBarButton"]) continue;
-            if (v.hidden || !CGRectContainsPoint(AMRect(v,win),pos)) return nil;
+            if (v.hidden || !CGRectContainsPoint(AMRect(v,win),pos)) return AMTabGapTarget(bar);
             NSInteger original=lround(AMTabOriginalX(v,win)*5/width-.5);
-            if (original>=1 && original<=3 && [AMExtraEnabled containsIndex:300+original]) return nil;
+            if (original>=1 && original<=3 && [AMExtraEnabled containsIndex:300+original]) return AMTabGapTarget(bar);
             return hit;
         }
-        return nil;
+        return AMTabGapTarget(bar);
     }
     if (pos.x<width*.2 || pos.x>=width*.8) return hit;
     NSUInteger slot=(NSUInteger)(pos.x*5/width);
-    return [AMExtraEnabled containsIndex:300+slot] ? nil : hit;
+    return [AMExtraEnabled containsIndex:300+slot] ? AMTabGapTarget(bar) : hit;
 }
 - (void)layoutSubviews {
     %orig;
-    AMLiveBar((UIView *)self);
+    UIView *bar=(UIView *)self;
+    AMLiveBar(bar);
+    UIControl *gap=objc_getAssociatedObject(bar,&AMTabGapKey);
+    if (![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) {
+        if (gap) {
+            [gap removeFromSuperview];
+            objc_setAssociatedObject(bar,&AMTabGapKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if (!gap && bar.window) {
+        gap=[[UIControl alloc] initWithFrame:CGRectZero];
+        gap.isAccessibilityElement=NO;
+        gap.accessibilityElementsHidden=YES;
+        objc_setAssociatedObject(bar,&AMTabGapKey,gap,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [bar addSubview:gap];
+    }
 }
 - (void)didMoveToWindow {
     %orig;
