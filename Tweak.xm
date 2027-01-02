@@ -2640,6 +2640,7 @@ static CGFloat AMCollapseSettings(AMInlineSettingsRow *row, UIView *card, NSInde
     return removed;
 }
 
+static NSHashTable<UIView *> *AMNavCards, *AMNavSuppressed;
 static BOOL AMMountSettingsCard(UIView *account) {
     UIView *host=account.superview;
     if (!host || [account isKindOfClass:AMInlineSettingsRow.class] || !account.window || account.hidden || account.alpha<0.01 ||
@@ -2722,12 +2723,12 @@ static BOOL AMMountSettingsCard(UIView *account) {
         for (UIView *v in host.subviews) {
             CGRect f=v.frame;
             CGFloat spacing=a.origin.y-CGRectGetMaxY(f);
-            if (v.hidden || !CGAffineTransformIsIdentity(v.transform) ||
+            if ((v.hidden && ![AMNavSuppressed containsObject:v]) || !CGAffineTransformIsIdentity(v.transform) ||
                 fabs(f.origin.x-a.origin.x)>3 || fabs(f.size.width-a.size.width)>4 ||
                 fabs(spacing-gap)>2 || f.size.height<100 || f.size.height>300) continue;
             BOOL knownLayout=[NSStringFromClass(v.class) hasPrefix:@"AJX"] &&
                 (fabs(f.size.height-198)<4 || fabs(f.size.height-217)<4);
-            if (!knownLayout && !AMCardContains(v,[NSSet setWithObjects:@"导航",@"全部导航设置",@"车道级导航",@"避开限行",nil],NULL)) continue;
+            if (![AMNavSuppressed containsObject:v] && !knownLayout && !AMCardContains(v,[NSSet setWithObjects:@"导航",@"全部导航设置",@"车道级导航",@"避开限行",nil],NULL)) continue;
             navOffset=a.origin.y-f.origin.y;
             AMChangeSettingsView(row,v,f,YES);
             break;
@@ -2800,7 +2801,7 @@ static NSString *AMRowString(UIView *v) {
     return AMText(s) ?: AMText(v.accessibilityLabel);
 }
 // Identify the navigation card from its own subtree, independent of account rows.
-static NSHashTable<UIView *> *AMNavCards, *AMNavSuppressed;
+
 static char AMNavPending;
 static BOOL AMNavShape(UIView *v) {
     CGFloat width=v.window.bounds.size.width;
@@ -2841,10 +2842,14 @@ static void AMApplyNavCard(UIView *card) {
     card.hidden=YES;
 }
 static void AMQueueNavCard(UIView *card) {
-    if (!AMNavShape(card) || objc_getAssociatedObject(card,&AMNavPending)) return;
+    if (!AMNavShape(card) || !AMGet(AMHideKey(AMNavigationSection),NO)) return;
+    // Suppress before the current transaction commits, even during a pending retry.
+    if (card.hidden && [AMNavSuppressed containsObject:card]) return;
+    AMApplyNavCard(card);
+    if (card.hidden || objc_getAssociatedObject(card,&AMNavPending)) return;
     objc_setAssociatedObject(card,&AMNavPending,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakCard=card;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,80*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_async(dispatch_get_main_queue(),^{
         UIView *v=weakCard;
         if (!v) return;
         objc_setAssociatedObject(v,&AMNavPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2913,7 +2918,7 @@ static void AMResolveList(UIScrollView *list) {
     UIView *navCard=nil;
     for (NSUInteger i=0;i<nodes.count && i<1800;i++) {
         UIView *v=nodes[i];
-        if (v==oldButton || v.hidden || v.alpha<0.01) continue;
+        if (v==oldButton || (v.hidden && ![AMNavSuppressed containsObject:v]) || v.alpha<0.01) continue;
         if ([v isKindOfClass:AMInlineSettingsRow.class]) return;
         if (v!=list && [v isKindOfClass:UIScrollView.class] && v.bounds.size.height>240) continue;
         [nodes addObjectsFromArray:v.subviews];
@@ -3074,7 +3079,7 @@ static void AMQueueSettingsList(UIView *source) {
         if (objc_getAssociatedObject(p,&AMSettingsPending)) return;
         objc_setAssociatedObject(p,&AMSettingsPending,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak UIScrollView *weakList=(UIScrollView *)p;
-        for (NSNumber *delay in @[@0.05,@0.55]) {
+        for (NSNumber *delay in @[@0.0,@0.05,@0.55]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
                 UIScrollView *list=weakList;
                 if (!list) return;
@@ -3142,8 +3147,10 @@ static void AMFindSettingsCard(UIView *root) {
     %orig;
     AMFeedLabelLayout((UIView *)self);
     UIView *label=(UIView *)self;
-    if (label.bounds.size.height<=48 && label.bounds.size.width>=52 && label.window &&
-        [AMRowString(label) isEqualToString:@"车道级导航"]) {
+    if (!label.window || label.bounds.size.height>48 || label.bounds.size.width<48) return;
+    NSString *navText=AMRowString(label);
+    if ([navText isEqualToString:@"车道级导航"] || [navText isEqualToString:@"避开限行"] ||
+        [navText isEqualToString:@"全部导航设置"]) {
         for (UIView *p=label.superview;p && p!=label.window;p=p.superview) {
             if (p.bounds.size.height>295 || [p isKindOfClass:UIScrollView.class]) break;
             if (AMNavShape(p)) AMQueueNavCard(p);
@@ -3194,6 +3201,10 @@ static void AMFindSettingsCard(UIView *root) {
     AMExtraAttached((UIView *)self);
     UIView *card=(UIView *)self;
     if (!card.window) return;
+    if (fabs(card.bounds.size.width-card.window.bounds.size.width+16)<6 &&
+        (fabs(card.bounds.size.height-198)<5 || fabs(card.bounds.size.height-217)<5) &&
+        AMGet(AMHideKey(AMNavigationSection),NO) && card.subviews.count)
+        AMApplyNavCard(card);
     // A late navigation card also invalidates an existing mounted layout.
     if (card.bounds.size.height>=100 && card.bounds.size.height<=300 &&
         fabs(card.bounds.size.width-card.window.bounds.size.width+16)<6) {
