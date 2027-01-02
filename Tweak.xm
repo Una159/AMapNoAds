@@ -1396,21 +1396,29 @@ static BOOL AMConfirmedCombinedWidget(UIView *view, UIWindow *window) {
 // > UIView > WINAJXCombinedItemView > LOTAnimationView；单项 44×44。
 static BOOL AMConfirmedRankOrb(UIView *view, UIWindow *window) {
     if (![NSStringFromClass(view.class) isEqualToString:@"WINAJXCombinedWidgetView"] ||
-        ![NSStringFromClass(view.superview.class) isEqualToString:@"MapWidgetContainerView"] ||
         ![@[@"17.06.0",@"17.6.0",@"17.07.1",@"17.7.1"] containsObject:AMDebugVersion()]) return NO;
     CGRect r = AMRect(view, window);
     CGFloat w = CGRectGetWidth(window.bounds), h = CGRectGetHeight(window.bounds);
+    UIView *host=view.superview;
+    BOOL direct=[NSStringFromClass(host.class) isEqualToString:@"MapWidgetContainerView"];
+    for (NSUInteger depth=0;host && depth<3 && ![NSStringFromClass(host.class) isEqualToString:@"MapWidgetContainerView"];depth++)
+        host=host.superview;
+    if (![NSStringFromClass(host.class) isEqualToString:@"MapWidgetContainerView"]) return NO;
     CGFloat side = CGRectGetWidth(r);
     if (!AMUsableRect(r, window) || side < 36 || side > 54 ||
         ABS(CGRectGetHeight(r) - side) > 5 || CGRectGetMinX(r) < w * 0.82 ||
         CGRectGetMidY(r) < h * 0.15 || CGRectGetMidY(r) > h * 0.25) return NO;
     NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithArray:view.subviews];
+    if ([view.accessibilityLabel containsString:@"扫街榜"]) return YES;
     NSUInteger numberOfItems = 0;
     BOOL animation = NO;
     for (NSUInteger i = 0; i < nodes.count && i < 64; i++) {
         UIView *child = nodes[i];
         NSString *name = NSStringFromClass(child.class);
         CGRect c = AMRect(child, window);
+        if (!child.hidden && child.alpha>.01 && CGRectIntersectsRect(c,r) &&
+            ([child.accessibilityLabel containsString:@"扫街榜"] ||
+             ([child isKindOfClass:UILabel.class] && [((UILabel *)child).text containsString:@"扫街榜"]))) return YES;
         if ([name isEqualToString:@"WINAJXCombinedItemView"]) {
             numberOfItems++;
             if (ABS(CGRectGetWidth(c) - side) > 5 || ABS(CGRectGetHeight(c) - side) > 5 ||
@@ -1422,7 +1430,7 @@ static BOOL AMConfirmedRankOrb(UIView *view, UIWindow *window) {
         }
         [nodes addObjectsFromArray:child.subviews];
     }
-    return numberOfItems == 1 && animation;
+    return direct && numberOfItems == 1 && animation;
 }
 
 static BOOL AMRideWidgetShape(UIView *v, UIWindow *window) {
