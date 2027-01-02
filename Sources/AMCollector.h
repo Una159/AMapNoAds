@@ -92,6 +92,28 @@ static NSDictionary *AMCNode(UIView *v,BOOL detail) {
 
 @class AMCaptureSession;
 static AMCaptureSession *AMCaptureActive;
+static CGRect AMCBarFrame(UIWindow *window, CGFloat y) {
+    CGRect safe=UIEdgeInsetsInsetRect(window.bounds,window.safeAreaInsets);
+    CGFloat low=CGRectGetMinY(safe)+4;
+    CGFloat high=MAX(low,CGRectGetMaxY(safe)-88-68);
+    return CGRectMake(CGRectGetMinX(safe)+6,MAX(low,MIN(high,y)),MAX(0,CGRectGetWidth(safe)-12),68);
+}
+@interface AMCaptureToolbar : UIStackView
+@end
+@implementation AMCaptureToolbar
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    UIWindow *w=self.window;
+    if (w && self.superview==w) {
+        CGRect desired=AMCBarFrame(w,self.frame.origin.y);
+        if (!CGRectEqualToRect(desired,self.frame)) self.frame=desired;
+    }
+}
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self setNeedsLayout];
+}
+@end
 @interface AMCaptureSession : NSObject
 @property(nonatomic,weak) UIWindow *host;
 @property(nonatomic,weak) UIView *target;
@@ -155,7 +177,7 @@ static AMCaptureSession *AMCaptureActive;
     self.outline=[UIView new]; self.outline.userInteractionEnabled=NO;
     self.outline.layer.borderWidth=2; self.outline.layer.borderColor=UIColor.systemOrangeColor.CGColor;
     [self.shield addSubview:self.outline];
-    self.bar=[UIStackView new]; self.bar.distribution=UIStackViewDistributionFillEqually;
+    self.bar=[AMCaptureToolbar new]; self.bar.distribution=UIStackViewDistributionFillEqually;
     self.bar.backgroundColor=UIColor.secondarySystemBackgroundColor; self.bar.layer.cornerRadius=14;
     for (NSString *title in @[@"点选",@"上级",@"预览",@"导出",@"换边",@"关闭",@"未选中"]) {
         UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
@@ -164,6 +186,32 @@ static AMCaptureSession *AMCaptureActive;
         [b setTitle:title forState:UIControlStateNormal]; [b addTarget:self action:@selector(act:) forControlEvents:UIControlEventTouchUpInside];
         [self.bar addArrangedSubview:b];
     }
+    // Reserve a drag surface independent of the enabled state of the seven buttons.
+    self.bar.insetsLayoutMarginsFromSafeArea=NO;
+    self.bar.layoutMarginsRelativeArrangement=YES;
+    self.bar.layoutMargins=UIEdgeInsetsMake(22,0,0,0);
+    UIView *handle=[[UIView alloc] initWithFrame:CGRectMake(0,0,1,22)];
+    handle.accessibilityLabel=@"上下拖动采集器";
+    [self.bar addSubview:handle];
+    handle.translatesAutoresizingMaskIntoConstraints=NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [handle.topAnchor constraintEqualToAnchor:self.bar.topAnchor],
+        [handle.leadingAnchor constraintEqualToAnchor:self.bar.leadingAnchor],
+        [handle.trailingAnchor constraintEqualToAnchor:self.bar.trailingAnchor],
+        [handle.heightAnchor constraintEqualToConstant:22]
+    ]];
+    UIView *grip=[UIView new];
+    grip.translatesAutoresizingMaskIntoConstraints=NO;
+    grip.userInteractionEnabled=NO;
+    grip.backgroundColor=UIColor.secondaryLabelColor;
+    grip.layer.cornerRadius=2;
+    [handle addSubview:grip];
+    [NSLayoutConstraint activateConstraints:@[
+        [grip.widthAnchor constraintEqualToConstant:44],
+        [grip.heightAnchor constraintEqualToConstant:4],
+        [grip.centerXAnchor constraintEqualToAnchor:handle.centerXAnchor],
+        [grip.centerYAnchor constraintEqualToAnchor:handle.centerYAnchor]
+    ]];
     UIPanGestureRecognizer *drag=[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragBar:)];
     drag.cancelsTouchesInView=YES;
     [self.bar addGestureRecognizer:drag];
@@ -172,7 +220,8 @@ static AMCaptureSession *AMCaptureActive;
 }
 - (void)position:(BOOL)top {
     UIWindow *w=self.host;
-    self.bar.frame=CGRectMake(6,top?w.safeAreaInsets.top+4:w.bounds.size.height-w.safeAreaInsets.bottom-126,w.bounds.size.width-12,46);
+    if (!w) return;
+    self.bar.frame=AMCBarFrame(w,top ? -CGFLOAT_MAX : CGFLOAT_MAX);
     self.bar.autoresizingMask=UIViewAutoresizingFlexibleWidth|(top?UIViewAutoresizingFlexibleBottomMargin:UIViewAutoresizingFlexibleTopMargin);
 }
 - (void)dragBar:(UIPanGestureRecognizer *)pan {
@@ -180,10 +229,7 @@ static AMCaptureSession *AMCaptureActive;
     if (!w || self.bar.superview!=w) return;
     CGRect f=self.bar.frame;
     CGFloat y=f.origin.y+[pan translationInView:w].y;
-    CGFloat low=w.safeAreaInsets.top+4;
-    CGFloat high=w.bounds.size.height-w.safeAreaInsets.bottom-80-f.size.height;
-    f.origin.y=MAX(low,MIN(high,y));
-    self.bar.frame=f;
+    self.bar.frame=AMCBarFrame(w,y);
     [pan setTranslation:CGPointZero inView:w];
 }
 - (UIView *)hit:(UIView *)v point:(CGPoint)pt {
