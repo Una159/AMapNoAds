@@ -42,9 +42,20 @@ static NSString *AMCShort(NSString *s) {
         return @"[redacted]";
     return s;
 }
+// Tab controls are outline-only. Never hide the navigation surface for preview.
+static BOOL AMCTabItem(UIView *v, UIWindow *w) {
+    NSString *name=NSStringFromClass(v.class);
+    if (![name isEqualToString:@"WINTabBarItem"] && ![name hasSuffix:@"TabBarButton"]) return NO;
+    CGRect r=AMRect(v,w);
+    if (r.size.width<32 || r.size.width>w.bounds.size.width*.36 || r.size.height<24 ||
+        r.size.height>108 || CGRectGetMidY(r)<w.bounds.size.height-145) return NO;
+    for (UIView *p=v.superview;p && p!=w;p=p.superview)
+        if ([NSStringFromClass(p.class) isEqualToString:@"WINTabBar"]) return YES;
+    return NO;
+}
 static BOOL AMCPickable(UIView *v,UIWindow *w) {
     if (!w || !v || v.window!=w || AMCPrivate(v)) return NO;
-    if (AMDebugSafeTarget(v,w)) return YES;
+    if (AMCTabItem(v,w) || AMDebugSafeTarget(v,w)) return YES;
     CGRect r=AMRect(v,w);
     return [NSStringFromClass(v.class) hasPrefix:@"AJX"] && ![v isKindOfClass:UIScrollView.class] &&
         AMUsableRect(r,w) && r.size.height>=10 && r.size.height<=w.bounds.size.height*0.48 &&
@@ -92,13 +103,13 @@ static AMCaptureSession *AMCaptureActive;
 @property(nonatomic,strong) NSMutableDictionary *files;
 @property(nonatomic,strong) NSMutableSet *seen;
 @property(nonatomic,strong) NSMutableArray *pages;
-@property(nonatomic,strong) NSTimer *timer;
-@property(nonatomic,copy) NSString *lastSample;
+@property(nonatomic) BOOL outlineOnly;
+@property(nonatomic,copy) NSString *feedback;
 @property(nonatomic) BOOL busy;
 @property(nonatomic) BOOL recording;
 - (void)start:(UIWindow *)w;
 - (void)stop;
-- (void)sample;
+
 - (void)position:(BOOL)top;
 - (void)share;
 - (void)selectView:(UIView *)v automatic:(BOOL)automatic;
@@ -113,17 +124,19 @@ static AMCaptureSession *AMCaptureActive;
     [self button:3].enabled=!self.busy && self.records.count>0;
     [self button:1].enabled=[self button:2].enabled=!self.shield.hidden && self.target!=nil;
     BOOL ready=!self.busy && !self.shield.hidden && self.target && self.preview==self.target && self.records.count<60;
-    [[self button:6] setTitle:ready ? @"记录" : (self.target ? @"先预览" : @"未选中") forState:UIControlStateNormal];
+    [[self button:6] setTitle:ready ? @"记录" : (self.records.count>=60 ? @"已满" : (self.feedback ?: (self.target ? @"先预览" : @"未选中"))) forState:UIControlStateNormal];
     [self button:6].enabled=ready;
 }
 - (void)restore {
-    self.preview.hidden=NO;
+    if (!self.outlineOnly) self.preview.hidden=NO;
+    self.outlineOnly=NO;
+    self.outline.layer.borderColor=UIColor.systemOrangeColor.CGColor;
     self.preview=nil;
     self.outline.hidden=YES;
 }
 - (void)stop {
     [self restore];
-    [self.timer invalidate];
+
     [self.bar removeFromSuperview]; [self.shield removeFromSuperview];
     if (AMCaptureActive==self) AMCaptureActive=nil;
 }
@@ -186,37 +199,22 @@ static AMCaptureSession *AMCaptureActive;
 }
 - (void)pick:(UITapGestureRecognizer *)tap {
     [self restore];
-    self.target=nil;
+    self.target=nil; self.feedback=@"未命中";
     [self selectView:[self hit:self.host point:[tap locationInView:self.host]] automatic:NO];
-}
-- (void)sample {
-    UIWindow *w=self.host;
-    if (!w) { [self stop]; return; }
-    UIView *v=self.target;
-    if (self.busy || !self.shield.hidden || !v || v.window!=w || !w.isKeyWindow ||
-        w.windowScene.activationState!=UISceneActivationStateForegroundActive ||
-        self.records.count>=60 || !CGRectIntersectsRect(w.bounds,AMRect(v,w))) return;
-    NSMutableString *sig=[NSMutableString stringWithString:AMDebugOwner(v)];
-    for (UIView *a=v;a && a!=w;a=a.superview) {
-        if (a.hidden || a.alpha<0.01 || AMCPrivate(a)) return;
-        if ([a isKindOfClass:UIScrollView.class]) {
-            UIScrollView *scroll=(UIScrollView *)a;
-            if (scroll.dragging || scroll.decelerating || scroll.tracking ||
-                !CGRectIntersectsRect(scroll.bounds,[v convertRect:v.bounds toView:a])) return;
-            [sig appendString:NSStringFromCGPoint(scroll.contentOffset)];
-        }
-    }
-    [sig appendString:AMCShort(AMRowString(v))];
-    if ([v isKindOfClass:UIImageView.class]) [sig appendFormat:@"-%lu",(unsigned long)((UIImageView *)v).image.hash];
-    if ([sig isEqual:self.lastSample]) return;
-    self.lastSample=sig;
-    [self selectView:v automatic:YES];
 }
 - (void)selectView:(UIView *)v automatic:(BOOL)automatic {
     UIWindow *w=self.host;
     if (!self.recording) { self.target=nil; self.outline.hidden=YES; }
     [self refresh];
     if (!w || !v || v.window!=w || !AMCPickable(v,w)) return;
+    if (!self.recording) {
+        for (UIView *p=v;p && p!=w;p=p.superview) if (AMCPrivate(p)) return;
+        if (self.shield.hidden || CGRectIsEmpty(v.bounds)) return;
+        self.target=v; self.feedback=nil;
+        self.outline.frame=[v convertRect:v.bounds toView:self.shield];
+        self.outline.hidden=NO;
+        [self refresh]; return;
+    }
     NSMutableArray *chain=[NSMutableArray array], *nodes=[NSMutableArray array];
     for (UIView *p=v;p;p=p.superview) {
         if (AMCPrivate(p)) return;
@@ -241,7 +239,7 @@ static AMCaptureSession *AMCaptureActive;
         (r.size.width>=w.bounds.size.width*0.85 && r.size.height>=w.bounds.size.height*0.8)) return;
     NSString *page=AMDebugOwner(v);
     if (!self.shield.hidden) {
-        self.target=v; self.lastSample=nil;
+        self.target=v; self.feedback=nil;
         self.outline.frame=[v convertRect:v.bounds toView:self.shield];
         self.outline.hidden=NO;
         [self refresh];
@@ -250,7 +248,8 @@ static AMCaptureSession *AMCaptureActive;
     NSDictionary *data=@{@"imageHash":@([v isKindOfClass:UIImageView.class] ? ((UIImageView *)v).image.hash : 0),@"page":page,@"chain":chain,@"tree":nodes,@"truncated":@(truncated),
         @"windowFrame":NSStringFromCGRect(r),@"normalized":AMDebugGeometry(v,w)};
     NSData *identity=[NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingSortedKeys error:NULL];
-    if (!identity || [self.seen containsObject:identity]) return;
+    if (!identity) return;
+    if ([self.seen containsObject:identity]) { self.feedback=@"已记录"; return; }
     [self.seen addObject:identity];
     if (![self.pages containsObject:page]) [self.pages addObject:page];
     NSString *path=[NSString stringWithFormat:@"page-%lu/%03lu",(unsigned long)[self.pages indexOfObject:page]+1,(unsigned long)self.records.count+1];
@@ -270,8 +269,20 @@ static AMCaptureSession *AMCaptureActive;
             self.files[file]=jpg; entry[@"image"]=file;
         }
     }
+    if (AMCTabItem(v,w)) {
+        NSMutableArray *peers=[NSMutableArray array];
+        for (UIView *peer in v.superview.subviews) {
+            if (peers.count>=12) break;
+            if (AMCPrivate(peer) || !AMCTabItem(peer,w)) continue;
+            [peers addObject:@{@"class":NSStringFromClass(peer.class),@"rect":NSStringFromCGRect(AMRect(peer,w)),
+                @"hidden":@(peer.hidden),@"interactive":@(peer.userInteractionEnabled)}];
+        }
+        entry[@"tabPeers"]=peers;
+        entry[@"previewMode"]=@"outline";
+    }
     entry[@"group"]=path;
     [self.records addObject:[entry copy]];
+    self.feedback=@"已记录";
     [self refresh];
 }
 - (void)act:(UIButton *)b {
@@ -280,16 +291,23 @@ static AMCaptureSession *AMCaptureActive;
     switch (b.tag) {
         case 0:
             [self restore]; self.shield.hidden=!self.shield.hidden;
-            if (!self.shield.hidden) self.target=nil;
+            self.target=nil; self.feedback=nil;
             break;
         case 1:
             [self restore]; [self selectView:v.superview automatic:NO]; break;
         case 2:
             if (self.preview) { [self restore]; self.outline.hidden=NO; }
+            else if (v && !v.hidden && v.window==self.host && AMCTabItem(v,self.host)) {
+                self.preview=v; self.outlineOnly=YES;
+                self.outline.frame=[v convertRect:v.bounds toView:self.shield];
+                self.outline.layer.borderColor=UIColor.systemGreenColor.CGColor;
+                self.outline.hidden=NO;
+            }
             else if (v && !v.hidden && v.window==self.host && AMCPickable(v,self.host) &&
                      !AMDebugContainsProtectedStructure(v,self.host)) {
                 self.preview=v; v.hidden=YES; self.outline.hidden=YES;
             }
+            else self.feedback=@"受保护";
             break;
         case 3: [self share]; break;
         case 4: [self position:CGRectGetMidY(self.bar.frame)>CGRectGetMidY(self.host.bounds)]; break;
@@ -300,6 +318,7 @@ static AMCaptureSession *AMCaptureActive;
                 self.recording=YES;
                 [self selectView:v automatic:NO];
                 self.recording=NO;
+                if (!self.feedback) self.feedback=@"未保存";
             }
             break;
     }
