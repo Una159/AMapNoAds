@@ -2799,8 +2799,52 @@ static NSString *AMRowString(UIView *v) {
     }
     return AMText(s) ?: AMText(v.accessibilityLabel);
 }
+// AJX can replay the original layout after the first inline mount.
+static BOOL AMReconcileSettingsRow(UIScrollView *list) {
+    for (UIView *entry in AMMountedEntries.allObjects) {
+        AMInlineSettingsRow *row=(AMInlineSettingsRow *)entry;
+        if (row.list!=list || ![row isDescendantOfView:list]) continue;
+        UIView *host=row.superview;
+        if (!row.accountCard || row.accountCard.superview!=host) {
+            [row removeFromSuperview];
+            continue;
+        }
+        for (UIView *v in row.changes.keyEnumerator) {
+            if (v!=host && ![v isDescendantOfView:host]) continue;
+            NSArray *change=[row.changes objectForKey:v];
+            if ([change[2] boolValue]) {
+                if (!v.hidden) v.hidden=YES;
+            } else if (CGRectEqualToRect(v.frame,[change[0] CGRectValue]) &&
+                       !CGRectEqualToRect(v.frame,[change[1] CGRectValue])) {
+                v.frame=[change[1] CGRectValue];
+            }
+        }
+        // A replacement navigation card may now occupy the old entry slot.
+        for (UIView *card in host.subviews) {
+            if (card==row || card.hidden || card.bounds.size.height<100 ||
+                card.bounds.size.height>300 || card.bounds.size.width<list.bounds.size.width*.82 ||
+                !CGRectIntersectsRect(row.frame,card.frame) ||
+                ![NSStringFromClass(card.class) hasPrefix:@"AJX"]) continue;
+            if (!AMCardContains(card,[NSSet setWithObjects:@"车道级导航",@"避开限行",@"全部导航设置",nil],NULL)) continue;
+            if (AMGet(AMHideKey(AMNavigationSection),NO)) {
+                AMChangeSettingsView(row,card,card.frame,YES);
+            } else {
+                [row removeFromSuperview];
+                return NO;
+            }
+        }
+        if (row.hidden) row.hidden=NO;
+        if (host.subviews.lastObject!=row) [host bringSubviewToFront:row];
+        if (fabs(list.contentSize.height-row.originalHeight)<.1 &&
+            fabs(row.originalHeight-row.appliedHeight)>.1)
+            list.contentSize=CGSizeMake(list.contentSize.width,row.appliedHeight);
+        return YES;
+    }
+    return NO;
+}
 static void AMResolveList(UIScrollView *list) {
     if (!list.window || list.hidden || list.bounds.size.width<280 || list.bounds.size.height<240) return;
+    if (AMReconcileSettingsRow(list)) return;
     NSHashTable<UIView *> *prior=objc_getAssociatedObject(list,&AMSettingsHidden);
     for (UIView *v in prior) if ([v isDescendantOfView:list]) v.hidden=NO;
     [prior removeAllObjects];
@@ -2809,7 +2853,8 @@ static void AMResolveList(UIScrollView *list) {
     NSMutableDictionary<NSNumber *,UIView *> *rows=[NSMutableDictionary dictionary];
     CGFloat w=list.bounds.size.width;
     NSMutableArray<UIView *> *cards=[NSMutableArray array];
-    BOOL lane=NO,restriction=NO;
+    BOOL lane=NO,restriction=NO,navLink=NO;
+    UIView *navCard=nil;
     for (NSUInteger i=0;i<nodes.count && i<1800;i++) {
         UIView *v=nodes[i];
         if (v==oldButton || v.hidden || v.alpha<0.01) continue;
@@ -2823,7 +2868,15 @@ static void AMResolveList(UIScrollView *list) {
         NSString *label=AMRowString(v);
         if (!label.length) continue;
         if ([label isEqualToString:@"车道级导航"]) lane=YES;
-        if ([label isEqualToString:@"避开限行"]) restriction=YES;
+        if ([label isEqualToString:@"全部导航设置"]) navLink=YES;
+        if ([label isEqualToString:@"避开限行"]) {
+            restriction=YES;
+            for (UIView *p=v.superview;p && p!=list;p=p.superview) {
+                if (p.bounds.size.height>300) break;
+                if (p.bounds.size.height>=100 && fabs(p.bounds.size.width-w+16)<6 &&
+                    [NSStringFromClass(p.class) hasPrefix:@"AJX"]) { navCard=p; break; }
+            }
+        }
         NSUInteger idx=[AMHideTitles() indexOfObject:label];
         if ([label isEqualToString:@"帐号与安全"]) idx=1;
         if (idx>=AMNavigationSection) continue;
@@ -2886,7 +2939,9 @@ static void AMResolveList(UIScrollView *list) {
         (rows[@6] && rows[@10] && rows[@11]));
     // A shortened settings page can contain only navigation and account.
     BOOL shortList=rows[@1] && ((lane && restriction) || (rows[@0] && (lane || restriction)));
-    if (!settingsList && !shortList) return;
+    BOOL navOnly=!rows[@1] && !hasTail && lane && restriction && navLink && navCard &&
+        [AMSettingsLists containsObject:list];
+    if (!settingsList && !shortList && !navOnly) return;
     if (oldButton.superview==list && oldButton.tag==73142) {
         UIEdgeInsets inset=list.contentInset;
         inset.bottom-=60;
@@ -2925,12 +2980,19 @@ static void AMResolveList(UIScrollView *list) {
             UIView *sender=(UIView *)action.sender;
             if (sender.window) AMPresentSettings(sender.window);
         }] forControlEvents:UIControlEventTouchUpInside];
-        if (account && [prior containsObject:account]) {
+        if (navOnly && AMGet(AMHideKey(AMNavigationSection),NO)) {
+            CGRect f=[navCard convertRect:navCard.bounds toView:list];
+            [prior addObject:navCard];
+            navCard.hidden=YES;
+            button.frame=CGRectMake(8,f.origin.y,w-16,52);
+            [list addSubview:button];
+        } else if (account && [prior containsObject:account]) {
             button.frame=account.frame;
             [account.superview addSubview:button];
         } else {
             button.tag=73142;
             CGFloat y=list.contentSize.height+4;
+            if (navOnly) y=CGRectGetMaxY([navCard convertRect:navCard.bounds toView:list])+8;
             if (shortList && !hasTail && account) {
                 CGFloat after=CGRectGetMaxY([account convertRect:account.bounds toView:list])+8;
                 BOOL clear=YES;
@@ -3046,6 +3108,12 @@ static void AMFindSettingsCard(UIView *root) {
     AMExtraAttached((UIView *)self);
     UIView *card=(UIView *)self;
     if (!card.window) return;
+    // A late navigation card also invalidates an existing mounted layout.
+    if (card.bounds.size.height>=100 && card.bounds.size.height<=300 &&
+        fabs(card.bounds.size.width-card.window.bounds.size.width+16)<6) {
+        for (UIScrollView *list in AMSettingsLists.allObjects)
+            if ([card isDescendantOfView:list]) { AMQueueSettingsList(list); break; }
+    }
     // Only an inset account card can anchor the settings list.
     if (!CGRectIsEmpty(card.bounds) && (fabs(card.bounds.size.height-52)>3 ||
         fabs(card.bounds.size.width-card.window.bounds.size.width+16)>5)) return;
@@ -3054,7 +3122,8 @@ static void AMFindSettingsCard(UIView *root) {
         UIView *candidate=weakCard;
         if (!candidate.window || candidate.hidden || fabs(candidate.bounds.size.height-52)>3 ||
             fabs(candidate.bounds.size.width-candidate.window.bounds.size.width+16)>5) return;
-        if (!AMMountSettingsCard(candidate)) AMQueueSettingsList(candidate);
+        AMMountSettingsCard(candidate);
+        AMQueueSettingsList(candidate);
     });
 }
 - (void)willMoveToSuperview:(UIView *)parent {
