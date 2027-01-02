@@ -101,6 +101,11 @@ static void AMLiveBar(UIView *bar) {
     UIWindow *win=bar.window;
     if (!win) return;
     AMLiveTrack(bar);
+    if (AMCompactState(bar).updating) return;
+    if (AMAICompactHooks && (AMCompactState(bar) || [AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)])) {
+        AMSyncCompactTab(bar,win);
+        if (AMCompactActive(bar) || AMCompactState(bar).updating) return;
+    }
     if (![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return;
     CGFloat w=win.bounds.size.width;
     NSMutableArray<UIView *> *nodes=[NSMutableArray arrayWithObject:bar];
@@ -288,11 +293,43 @@ static UIView *AMExtraShell(UIView *v, CGFloat limit) {
     }
     return v;
 }
+static char AMProfileFeedContext, AMProfileGridOwner;
+static BOOL AMProfileFeedHeader(UIView *header, NSDictionary *labels) {
+    for (UIView *host=header.superview;host && host!=header.window;host=host.superview) {
+        if (![host isKindOfClass:UIScrollView.class] && !AMExtraAJX(host)) continue;
+        NSHashTable *known=objc_getAssociatedObject(host,&AMProfileFeedContext);
+        if ([known containsObject:header]) return YES;
+        for (NSString *key in @[@"编辑资料",@"年度出行报告",@"达人任务",@"钱包卡券",@"待评价",@"全景地图推广"]) {
+            for (UIView *anchor in labels[key]) {
+                if (anchor.window!=header.window || ![anchor isDescendantOfView:host]) continue;
+                if (CGRectGetMidY(AMRect(anchor,header.window))>=CGRectGetMidY(AMRect(header,header.window))) continue;
+                if (!known) {
+                    known=[NSHashTable weakObjectsHashTable];
+                    objc_setAssociatedObject(host,&AMProfileFeedContext,known,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                [known addObject:header];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
 static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
                          NSDictionary<NSString *,NSMutableArray<UIView *> *> *labels,
                          NSMapTable<UIView *,NSArray *> *state) {
     CGFloat w=win.bounds.size.width, h=win.bounds.size.height;
     NSMutableSet<UIView *> *hide=[NSMutableSet set];
+    if ([AMExtraEnabled containsIndex:616]) {
+        for (UIView *v in state.keyEnumerator) {
+            id parent=objc_getAssociatedObject(v,&AMProfileGridOwner);
+            if (!parent || !AMExtraOwned(state,v)) continue;
+            if (v.window==win && parent==AMLayoutParentIdentity(v.superview) &&
+                ([NSStringFromClass(v.class) containsString:@"Waterfall"] ||
+                 ([v isKindOfClass:UICollectionView.class] && ((UICollectionView *)v).numberOfSections==1)))
+                [hide addObject:v];
+            else objc_setAssociatedObject(v,&AMProfileGridOwner,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     // Match individual tab branches even with custom wrappers or four tabs.
     if ([AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) {
         NSArray<NSString *> *names=@[@"首页",@"探索",@"长按说话",@"打车",@"我的"];
@@ -353,9 +390,8 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     for (NSUInteger tag=AMExtraEnabled.firstIndex;tag!=NSNotFound;tag=[AMExtraEnabled indexGreaterThanIndex:tag]) {
         NSString *title=AMExtraGroups()[tag/100-3][tag%100+1];
         if (tag==616) {
-            if (!mine) continue;
             for (UIView *header in labels[title]) {
-                if (header.window!=win) continue;
+                if (header.window!=win || (!AMProfileFeedHeader(header,labels) && !mine)) continue;
                 UIView *row=nil;
                 for (UIView *p=header;p && p!=win;p=p.superview) {
                     if ([p isKindOfClass:UIScrollView.class] || p.bounds.size.height>90) break;
@@ -368,16 +404,36 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
                     UICollectionView *grid=(UICollectionView *)group;
                     if (grid.numberOfSections==1 && grid.bounds.size.width>w*.76 &&
                         grid.bounds.size.height>110 && row.frame.origin.y<32 &&
-                        row.frame.origin.y>=0 && grid.bounds.size.height<h*.85) [hide addObject:grid];
+                        row.frame.origin.y>=0 && grid.bounds.size.height<h*.85) {
+                        objc_setAssociatedObject(grid,&AMProfileGridOwner,AMLayoutParentIdentity(grid.superview),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        [hide addObject:grid];
+                    }
                     continue;
                 }
                 if (!AMExtraAJX(group) || [group isKindOfClass:UIScrollView.class]) continue;
+                // AJX may render two columns directly, without a UICollectionView.
+                BOOL leftColumn=NO,rightColumn=NO,onlyTiles=YES;
+                if (row.frame.origin.y>=0 && row.frame.origin.y<28 && group.subviews.count<=80) {
+                    for (UIView *tile in group.subviews) {
+                        if (tile==row || tile.bounds.size.height<6) continue;
+                        CGFloat tw=tile.bounds.size.width;
+                        if (!AMExtraAJX(tile) || tw<w*.32 || tw>w*.53 ||
+                            tile.frame.origin.y<CGRectGetMaxY(row.frame)-2 ||
+                            tile.bounds.size.height<70 || [tile isKindOfClass:AMInlineSettingsRow.class]) {
+                            onlyTiles=NO; break;
+                        }
+                        if (CGRectGetMidX(tile.frame)<group.bounds.size.width*.45) leftColumn=YES;
+                        if (CGRectGetMidX(tile.frame)>group.bounds.size.width*.55) rightColumn=YES;
+                    }
+                    if (onlyTiles && leftColumn && rightColumn) { [hide addObject:group]; continue; }
+                }
                 CGFloat bottom=CGRectGetMaxY(row.frame);
                 for (UIView *item in group.subviews) {
                     if (item==row || fabs(CGRectGetMinY(item.frame)-bottom)>32 ||
                         item.bounds.size.width<w*.76 || item.bounds.size.height<100) continue;
                     if (![item isKindOfClass:UICollectionView.class] &&
                         ![NSStringFromClass(item.class) containsString:@"Waterfall"]) continue;
+                    objc_setAssociatedObject(item,&AMProfileGridOwner,AMLayoutParentIdentity(group),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [hide addObject:item]; [hide addObject:row];
                 }
                 // Dedicated feed wrapper with its title first and grid below.
@@ -533,7 +589,10 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     for (UIView *v in state.keyEnumerator) {
         NSArray *s=[state objectForKey:v];
         if ([s[0] boolValue]) {
-            if (![hide containsObject:v] && ![AMLiveHidden containsObject:v]) v.hidden=NO;
+            if (![hide containsObject:v]) {
+                objc_setAssociatedObject(v,&AMProfileGridOwner,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (![AMLiveHidden containsObject:v]) v.hidden=NO;
+            }
         } else if (s.count==5 && s[3]==AMLayoutParentIdentity(v.superview) && CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
     }
     [state removeAllObjects];
