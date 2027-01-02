@@ -14,6 +14,7 @@ static BOOL AMExtraItem(UIView *v) {
 // separate from the AJX page pass and restore only views hidden here.
 static NSHashTable<UIView *> *AMLiveHosts, *AMLiveHidden, *AMNativeHidden;
 static BOOL AMLiveAds;
+static NSUInteger AMVisibilityGeneration;
 static NSHashTable<UIView *> *AMFeedCards;
 static char AMLivePending, AMFeedChecked;
 static void AMLiveSet(UIView *v,BOOL hide) {
@@ -29,6 +30,7 @@ static void AMLiveSet(UIView *v,BOOL hide) {
     }
 }
 static void AMNativeSet(UIView *v,BOOL hide) {
+    if (!hide && ![AMNativeHidden containsObject:v]) return;
     AMLiveSet(v,hide);
     if (!AMNativeHidden) AMNativeHidden=[NSHashTable weakObjectsHashTable];
     if (hide && [AMLiveHidden containsObject:v]) [AMNativeHidden addObject:v];
@@ -175,10 +177,12 @@ static void AMFeedInspect(UIView *card) {
         if (nodes.count+v.subviews.count>128) { blocked=YES; break; }
         [nodes addObjectsFromArray:v.subviews];
     }
-    AMLiveSet(card,found && !blocked);
+    if (![AMNativeHidden containsObject:card])
+        AMLiveSet(card,found && !blocked);
 }
 static void AMFeedQueue(UIView *card) {
-    if (!AMLiveAds || !card.window || objc_getAssociatedObject(card,&AMLivePending)) return;
+    if (!AMLiveAds || !card.window || objc_getAssociatedObject(card,&AMLivePending) ||
+        [AMNativeHidden containsObject:card]) return;
     CGSize z=card.bounds.size;
     CGFloat w=card.window.bounds.size.width;
     if (z.width<w*.30 || z.width>w+2 || z.height<58 || z.height>560) {
@@ -225,7 +229,7 @@ static void AMFeedLabelLayout(UIView *label) {
         }
     }
     if (!AMLiveAds) return;
-    if (!badge && !AMLiveHidden.count) return;
+    if (!badge && AMLiveHidden.count<=AMNativeHidden.count) return;
     UIView *child=label;
     for (NSUInteger i=0;i<20 && child.superview;i++) {
         UIView *parent=child.superview;
@@ -514,7 +518,7 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
     for (UIView *v in state.keyEnumerator) {
         NSArray *s=[state objectForKey:v];
         if ([s[0] boolValue]) {
-            if (![hide containsObject:v] && ![AMNativeHidden containsObject:v]) v.hidden=NO;
+            if (![hide containsObject:v] && ![AMLiveHidden containsObject:v]) v.hidden=NO;
         } else if (CGRectEqualToRect(v.frame,[s[2] CGRectValue])) v.frame=[s[1] CGRectValue];
     }
     [state removeAllObjects];
@@ -572,7 +576,12 @@ static void AMExtraApply(UIWindow *win,NSArray<UIView *> *nodes,
 static void AMExtraQueue(UIWindow *win);
 static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUInteger start,
                          NSMutableDictionary<NSString *,NSMutableArray<UIView *> *> *labels,
-                         NSMutableArray<UIView *> *candidates) {
+                         NSMutableArray<UIView *> *candidates, NSUInteger generation) {
+    if (generation!=AMVisibilityGeneration) {
+        objc_setAssociatedObject(win,&AMExtraPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        AMExtraQueue(win);
+        return;
+    }
     NSMapTable<UIView *,NSArray *> *state=objc_getAssociatedObject(win,&AMExtraState);
     if (!state) {
         state=[NSMapTable weakToStrongObjectsMapTable];
@@ -581,15 +590,27 @@ static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUIntege
     BOOL busy=[NSRunLoop.mainRunLoop.currentMode isEqualToString:UITrackingRunLoopMode];
     NSUInteger i=start;
     CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+0.0015;
-    if (!AMExtraEnabled.count) { [nodes removeAllObjects]; [labels removeAllObjects]; [candidates removeAllObjects]; }
-    if (AMExtraEnabled.count && (win.hidden || win.bounds.size.width>win.bounds.size.height)) {
+    if (!AMExtraEnabled.count && !AMLiveAds) { [nodes removeAllObjects]; [labels removeAllObjects]; [candidates removeAllObjects]; }
+    if ((AMExtraEnabled.count || AMLiveAds) && (win.hidden || win.bounds.size.width>win.bounds.size.height)) {
         objc_setAssociatedObject(win,&AMExtraPending,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     while (!busy && i<nodes.count && i<start+300 && CFAbsoluteTimeGetCurrent()<deadline) {
         UIView *v=nodes[i++];
         if ((v.hidden && !AMExtraOwned(state,v)) || v.alpha<0.01 || [v isKindOfClass:AMInlineSettingsRow.class] ||
-            (v!=win && v.window!=win) || [v isKindOfClass:UITableView.class]) continue;
+            (v!=win && v.window!=win)) continue;
+        if ([v isKindOfClass:UITableView.class]) {
+            if (AMLiveAds && ![AMSettingsLists containsObject:(UIScrollView *)v] &&
+                ![(id)((UITableView *)v).dataSource isKindOfClass:AMFocusedPanel.class])
+                for (UITableViewCell *cell in ((UITableView *)v).visibleCells) AMFeedFirstLayout(cell.contentView);
+            continue;
+        }
+        if (AMLiveAds && [v isKindOfClass:UICollectionViewCell.class])
+            AMFeedFirstLayout(((UICollectionViewCell *)v).contentView);
+        if (AMLiveAds && v.bounds.size.width>=win.bounds.size.width*.31 &&
+            v.bounds.size.width<=win.bounds.size.width*.56 && v.bounds.size.height>=88 &&
+            v.bounds.size.height<=560 && v.superview.bounds.size.width>v.bounds.size.width*1.35 &&
+            AMExtraAJX(v) && ![v isKindOfClass:UIScrollView.class]) AMFeedFirstLayout(v);
         if ([v isKindOfClass:UIScrollView.class] && ((UIScrollView *)v).decelerating && v.window==win) {
             busy=YES; i--; break;
         }
@@ -630,7 +651,7 @@ static void AMExtraSlice(UIWindow *win,NSMutableArray<UIView *> *nodes,NSUIntege
     }
     if (busy || i<nodes.count) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(busy?110:12)*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            AMExtraSlice(win,nodes,i,labels,candidates);
+            AMExtraSlice(win,nodes,i,labels,candidates,generation);
         });
         return;
     }
@@ -650,7 +671,7 @@ static void AMExtraQueue(UIWindow *win) {
         UIWindow *current=weakWin;
         if (!current) return;
         objc_setAssociatedObject(current,&AMExtraDirty,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        AMExtraSlice(current,[NSMutableArray arrayWithObject:current],0,[NSMutableDictionary dictionary],[NSMutableArray array]);
+        AMExtraSlice(current,[NSMutableArray arrayWithObject:current],0,[NSMutableDictionary dictionary],[NSMutableArray array],AMVisibilityGeneration);
     });
 }
 static void AMExtraRefresh(void) {
@@ -661,23 +682,31 @@ static void AMExtraRefresh(void) {
             if (AMGet(AMExtraKey(tag),NO)) [enabled addIndex:tag];
         }
     }
-    AMResetTabPositions();
+    BOOL tabsChanged=NO;
+    for (NSUInteger tag=301;tag<=303;tag++)
+        if ([AMExtraEnabled containsIndex:tag]!=[enabled containsIndex:tag]) tabsChanged=YES;
+    BOOL rankChanged=[AMExtraEnabled containsIndex:300]!=[enabled containsIndex:300];
+    if (tabsChanged) AMResetTabPositions();
+    AMVisibilityGeneration++;
     AMExtraEnabled=enabled;
     BOOL wasLive=AMLiveAds;
     AMLiveAds=AMFocusedAds();
     if (AMLiveAds && !wasLive)
         for (UIView *card in AMFeedCards.allObjects) if (card.window) AMFeedQueue(card);
     for (UIView *v in AMLiveHidden.allObjects) {
-        if ([AMNativeHidden containsObject:v]) AMNativeSet(v,NO);
-        else if (!AMLiveAds) AMLiveSet(v,NO);
+        if ([AMNativeHidden containsObject:v]) {
+            BOOL orb=[NSStringFromClass(v.class) isEqualToString:@"WINAJXCombinedWidgetView"];
+            if (orb ? rankChanged : tabsChanged) AMNativeSet(v,NO);
+        } else if (!AMLiveAds) AMLiveSet(v,NO);
     }
     for (UIView *host in AMLiveHosts.allObjects) {
-        if ([NSStringFromClass(host.class) isEqualToString:@"WINTabBar"]) AMLiveBar(host);
-        else AMLiveOrb(host);
+        if ([NSStringFromClass(host.class) isEqualToString:@"WINTabBar"]) {
+            if (tabsChanged) AMLiveBar(host);
+        } else if (rankChanged) AMLiveOrb(host);
     }
     for (UIWindow *win in AMExtraWindows.allObjects) AMExtraQueue(win);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(301,3)]) return;
+        if (!AMLiveAds && !AMExtraEnabled.count) return;
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
             if (![scene isKindOfClass:UIWindowScene.class]) continue;
             for (UIWindow *win in ((UIWindowScene *)scene).windows)
@@ -691,8 +720,16 @@ static void AMExtraAttached(UIView *card) {
     if (!AMExtraWindows) AMExtraWindows=[NSHashTable weakObjectsHashTable];
     if (![AMExtraWindows containsObject:win]) [AMExtraWindows addObject:win];
     if (AMLiveAds && [AMLiveHidden containsObject:card] && ![AMNativeHidden containsObject:card]) AMFeedQueue(card);
-    if (!AMExtraEnabled.count) return;
     CGSize z=card.bounds.size;
+    CGFloat width=win.bounds.size.width;
+    if (AMLiveAds && z.width>=width*.31 && z.width<=width*.56 && z.height>=88 &&
+        z.height<=560 && card.superview.bounds.size.width>z.width*1.35 && AMExtraAJX(card) &&
+        ![card isKindOfClass:UIScrollView.class]) AMFeedFirstLayout(card);
+    if (!AMExtraEnabled.count) return;
+    // A feed tile is handled locally. Do not start a window pass for every reused tile.
+    if (z.width>=width*.31 && z.width<=width*.56 && z.height>=88 && z.height<=560 &&
+        card.superview.bounds.size.width>z.width*1.35 &&
+        ![AMExtraEnabled intersectsIndexesInRange:NSMakeRange(400,300)]) return;
     if (!CGRectIsEmpty(card.bounds) && (z.width<30 || z.height<26)) return;
     if (objc_getAssociatedObject(win,&AMExtraPending)) {
         if (z.width>=win.bounds.size.width*.72 && z.height>=45)
