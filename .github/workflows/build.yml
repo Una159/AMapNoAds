@@ -6,7 +6,7 @@ permissions:
   contents: write
 jobs:
   package:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -33,10 +33,14 @@ jobs:
           assert 'AMGet(@"customRulesEnabled", NO)' in source, "custom rules must remain fail-safe off by default"
           PY
       - name: Install build dependencies
+        timeout-minutes: 12
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install ldid xz make
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          git clone --recursive --shallow-submodules --jobs 4 --depth 1 https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
@@ -48,6 +52,7 @@ jobs:
           test -n "$dylib"
           mkdir -p output
           cp "$dylib" output/AMapNoAds.dylib
+          printf "build=%s\ncommit=%s\n" "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" > output/build.txt
           lipo -info output/AMapNoAds.dylib
           file output/AMapNoAds.dylib
           test -s output/AMapNoAds.dylib
@@ -60,6 +65,7 @@ jobs:
           path: |
             packages/*.deb
             output/AMapNoAds.dylib
+            output/build.txt
           if-no-files-found: error
       - name: Publish Stable GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
