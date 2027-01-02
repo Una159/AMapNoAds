@@ -46,6 +46,12 @@ static CGFloat AMTabOriginalX(UIView *item, UIWindow *win) {
     CGFloat x=CGRectGetMidX(AMRect(item,win));
     if (saved && fabs(item.center.x-[saved[1] doubleValue])<.5 &&
         fabs(win.bounds.size.width-[saved[2] doubleValue])<.5) return [saved[3] doubleValue];
+    for (UIView *parent=item.superview;parent && parent!=win;parent=parent.superview) {
+        NSArray *outer=objc_getAssociatedObject(parent,&AMTabPlacement);
+        if (outer && fabs(parent.center.x-[outer[1] doubleValue])<.5 &&
+            fabs(win.bounds.size.width-[outer[2] doubleValue])<.5)
+            return x+[outer[3] doubleValue]-CGRectGetMidX(AMRect(parent,win));
+    }
     return x;
 }
 static void AMResetTabPositions(void) {
@@ -66,18 +72,19 @@ static void AMDistributeTabs(NSArray<UIView *> *items, UIWindow *win) {
         left=MIN(left,x); right=MAX(right,x);
     }
     if (left<0 || left>w*.19 || right<w*.81 || right>w) return;
-    NSUInteger intervals=4-[AMExtraEnabled countOfIndexesInRange:NSMakeRange(301,3)];
+    NSUInteger visibleCount=5-[AMExtraEnabled countOfIndexesInRange:NSMakeRange(301,3)];
     for (UIView *v in items) {
         CGFloat x=AMTabOriginalX(v,win);
         NSInteger k=lround((x-left)*4/(right-left));
-        if (k<1 || k>3 || [AMExtraEnabled containsIndex:300+k]) continue;
+        if (k<0 || k>4 || (k>0 && k<4 && [AMExtraEnabled containsIndex:300+k])) continue;
         if (fabs(x-(left+k*(right-left)/4))>w*.05) continue;
         BOOL nested=NO;
         for (UIView *p=v.superview;p && p!=win;p=p.superview)
             if ([items containsObject:p]) { nested=YES; break; }
         if (nested || v.superview.bounds.size.width<w*.65) continue;
-        NSUInteger slot=k-[AMExtraEnabled countOfIndexesInRange:NSMakeRange(301,k-1)];
-        CGFloat target=left+(right-left)*slot/intervals;
+        NSUInteger slot=k ? (NSUInteger)k-[AMExtraEnabled countOfIndexesInRange:NSMakeRange(301,k-1)] : 0;
+        CGFloat pitch=(right-left)/4;
+        CGFloat target=left-pitch*.5+pitch*5*(slot+.5)/visibleCount;
         CGPoint center=[v.superview convertPoint:v.center toView:win];
         if (fabs(center.x-target)<.5) continue;
         CGPoint dest=[v.superview convertPoint:CGPointMake(target,center.y) fromView:win];
